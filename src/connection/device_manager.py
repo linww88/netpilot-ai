@@ -713,8 +713,13 @@ class DeviceManager:
 
         long_output = any(k in command for k in (
             "current-configuration", "display version", "display interface",
-            "display ip routing-table", "display arp", "display mac-address",
-            "display lldp",
+            "display ip routing-table", "display ipv6 routing-table",
+            "display ospf", "display ospfv3", "display bgp", "display rip",
+            "display isis", "display vrrp", "display standby", "display dhcp",
+            "display acl", "display ap ", "display ap-group", "display station",
+            "display ssid", "display vap-profile", "display security-profile",
+            "display traffic-profile", "display capwap", "display radio",
+            "display wlan", "display arp", "display mac-address", "display lldp",
         ))
 
         if long_output:

@@ -28,7 +28,12 @@ from src.ai.fault_diagnosis import (
     build_collect_commands,
     build_collect_manifest,
     parse_config_blocks,
+    parse_config_protocol_wlan_facts,
+    parse_config_sections,
     parse_config_vlan_batch,
+    parse_bgp_peers,
+    parse_ospf_peers,
+    parse_wlan_runtime,
     parse_interface_brief,
     parse_ip_interface_brief,
     parse_port_vlan,
@@ -165,6 +170,40 @@ def test_collect_commands_protocol_keywords():
     check("STP 关键词拉起生成树命令", "display stp brief" in cmds2, str(cmds2))
 
 
+def test_collect_commands_routing_protocol_views():
+    bgp = build_collect_commands("R1的BGP邻居一直Active，无法Established")
+    check("BGP 采集 peer 视角", "display bgp peer" in bgp and "display bgp ipv4 peer" in bgp, str(bgp))
+    check("BGP 采集路由表视角", "display bgp routing-table" in bgp, str(bgp))
+    check("BGP 不被误拉成 OSPF", not any("ospf" in c for c in bgp), str(bgp))
+    check("BGP 配置问题采集当前配置", "display current-configuration" in bgp, str(bgp))
+
+    rip = build_collect_commands("R2的RIP学不到路由")
+    check("RIP 采集进程/接口视角", "display rip" in rip, str(rip))
+    isis = build_collect_commands("IS-IS邻居状态异常")
+    check("IS-IS 采集邻居与路由", "display isis peer" in isis and "display isis route" in isis, str(isis))
+    ospfv3 = build_collect_commands("OSPFv3 IPv6邻居未建立")
+    check("OSPFv3 使用 IPv6 协议视角", "display ospfv3 peer brief" in ospfv3, str(ospfv3))
+    check("OSPFv3 不混入 IPv4 OSPF 视角", "display ospf peer brief" not in ospfv3, str(ospfv3))
+    check("IPv6 路由与接口视角被补齐",
+          "display ipv6 routing-table" in ospfv3 and "display ipv6 interface brief" in ospfv3,
+          str(ospfv3))
+
+    generic = build_collect_commands("R1邻居状态异常")
+    check("未说明协议的邻居保留多视角",
+          all(c in generic for c in ("display ospf peer brief", "display bgp peer",
+                                     "display isis peer", "display lldp neighbor brief")),
+          str(generic))
+
+
+def test_collect_commands_wlan_views():
+    cmds = build_collect_commands("AC1上SSID已配置但AP离线，终端无法上线")
+    required = ("display wlan ac", "display ap all", "display ap-group all",
+                "display ssid all", "display vap-profile all", "display security-profile all",
+                "display station all", "display capwap client brief", "display radio all")
+    check("WLAN 采集模板/AP/隧道/终端分层证据", all(c in cmds for c in required), str(cmds))
+    check("WLAN 配置问题采集当前配置", "display current-configuration" in cmds, str(cmds))
+
+
 # --------------------------------------------------------------------------
 # 2. 解析器
 # --------------------------------------------------------------------------
@@ -208,6 +247,126 @@ def test_parse_config_blocks():
     check("配置块识别 default vlan", acc.get("default_vlan") == "2", str(acc))
     check("vlan batch 解析", parse_config_vlan_batch(S1_CONFIG) == "2 3",
           parse_config_vlan_batch(S1_CONFIG))
+
+
+def test_parse_routing_protocol_runtime():
+    ospf = """Area ID       Interface      Router ID      State    Pri
+0.0.0.0       GE0/0/0        2.2.2.2        Full     1
+0.0.0.0       GE0/0/1        3.3.3.3        Init     1
+Total number of peers : 2
+"""
+    parsed = parse_ospf_peers(ospf)
+    check("OSPF 解析出两条邻居", len(parsed["peers"]) == 2, str(parsed))
+    check("OSPF 状态计数正确", parsed["states"].get("full") == 1 and parsed["states"].get("init") == 1,
+          str(parsed["states"]))
+    check("OSPF 总数证据被保留", parsed["totals"] == [2], str(parsed["totals"]))
+
+    bgp = """Total number of peers : 2
+10.0.0.2        65002         0    0    0    00:01:02    Established   1
+10.0.0.3        65003         0    0    0    00:00:00    Active         0
+"""
+    parsed_bgp = parse_bgp_peers(bgp)
+    check("BGP 解析出对端 AS 与状态", len(parsed_bgp["peers"]) == 2, str(parsed_bgp))
+    check("BGP Established/Active 被区分",
+          parsed_bgp["states"].get("established") == 1 and parsed_bgp["states"].get("active") == 1,
+          str(parsed_bgp["states"]))
+
+    empty = parse_bgp_peers("Total number of peers : 0\n")
+    check("BGP 明确 Total 0 才作为数量证据", empty["totals"] == [0] and not empty["peers"], str(empty))
+
+    route_facts, _ = summarize_device("R1", {
+        "display bgp routing-table": "Total Number of Routes: 1\n*> 10.1.0.0/24 10.0.0.2 0 65002 65001 i\n",
+    }, expected=["display bgp routing-table"])
+    check("BGP 路由的 *> 标记不被漏计", any("共 1 条路由" in f for f in route_facts), str(route_facts))
+
+
+def test_parse_config_protocol_and_wlan():
+    config = """#
+ospf 1
+ router id 1.1.1.1
+ area 0.0.0.0
+  network 10.0.0.0 0.0.0.255
+#
+bgp 65001
+ router id 1.1.1.1
+ peer 2.2.2.2 as-number 65002
+#
+ip route-static 192.168.2.0 255.255.255.0 10.0.0.2
+#
+wlan
+ ssid-profile name student
+  ssid student
+ vap-profile name vap1
+  ssid-profile student
+  service-vlan vlan-id 10
+  security-profile sec1
+  forward-mode tunnel
+  vap-enable
+ security-profile name sec1
+  security open
+ ap-group name g1
+  vap-profile vap1 wlan 1 radio all
+#
+return
+"""
+    sections = parse_config_sections(config)
+    check("OSPF 配置视图被切分", "ospf 1" in sections, str(list(sections)))
+    check("VAP 配置视图被切分", "vap-profile name vap1" in sections, str(list(sections)))
+    facts = parse_config_protocol_wlan_facts(config)
+    text = "；".join(facts)
+    check("协议事实含 OSPF 网段宣告", "network 10.0.0.0 0.0.0.255" in text, text)
+    check("协议事实含 BGP 对端", "peer 2.2.2.2 as-number 65002" in text, text)
+    check("静态路由证据被保留", "ip route-static 192.168.2.0" in text, text)
+    check("SSID/VAP 引用证据被保留", "ssid-profile student" in text and "service-vlan vlan-id 10" in text, text)
+    check("AP 组引用 VAP 证据被保留", "vap-profile vap1 wlan 1 radio all" in text, text)
+
+
+def test_wlan_runtime_evidence_layers():
+    ap_out = """Total: 2
+AP1  online
+AP2  offline
+"""
+    station_out = """Total: 3
+STA1  online
+STA2  online
+STA3  inactive
+"""
+    parsed_ap = parse_wlan_runtime(ap_out)
+    parsed_sta = parse_wlan_runtime(station_out)
+    check("AP online/offline 被区分",
+          parsed_ap["states"].get("online") == 1 and parsed_ap["states"].get("offline") == 1,
+          str(parsed_ap))
+    check("AP 总数明确为 2", parsed_ap["totals"] == [2], str(parsed_ap))
+    check("终端 online/inactive 被区分",
+          parsed_sta["states"].get("online") == 2 and parsed_sta["states"].get("inactive") == 1,
+          str(parsed_sta))
+    check("空/未识别回显不猜测数量为零", parse_wlan_runtime("暂无数据") == {}, str(parse_wlan_runtime("暂无数据")))
+
+    outputs = {
+        "display ap all": ap_out,
+        "display station all": station_out,
+        "display ssid all": "Total: 1\n0 student\n",
+        "display current-configuration": S1_CONFIG,
+    }
+    facts, _ = summarize_device("AC1", outputs)
+    text = "\n".join(facts)
+    check("诊断事实包含 AP 在线状态", "display ap all" in text and "online=1" in text and "offline=1" in text, text)
+    check("诊断事实包含终端状态", "display station all" in text and "online=2" in text, text)
+
+
+def test_protocol_unsupported_is_gap_not_failure():
+    outputs = {
+        "display ospf peer brief": "Error: Unrecognized command found at '^' position.",
+        "display bgp peer": None,
+        "display current-configuration": "#\nsysname R1\n#\nreturn\n",
+    }
+    facts, gaps = summarize_device("R1", outputs,
+                                   expected=["display ospf peer brief", "display bgp peer",
+                                             "display current-configuration"])
+    text = "\n".join(gaps)
+    check("协议命令不支持记为缺口", "该设备不支持" in text, text)
+    check("未采集的 BGP 命令记为缺口", "display bgp peer" in text and "不能据此判断" in text, text)
+    check("协议缺口不冒充配置事实", not any("BGP 配置失败" in f for f in facts), "\n".join(facts))
 
 
 # --------------------------------------------------------------------------
@@ -294,6 +453,8 @@ def test_prompt_contracts():
     check("提示词要求尊重用户前提", "不考虑" in tpl)
     check("提示词区分精确否定与缺口", "明确否定" in tpl)
     check("提示词要求是非题先给结论", "结论" in tpl)
+    check("提示词包含路由协议分层规则", "BGP" in tpl and "OSPFv3" in tpl and "路由表只说明" in tpl)
+    check("提示词包含 WLAN 分层规则", "SSID/VAP 模板存在不代表 AP 已上线" in tpl)
     # 花括号必须转义，否则 .format 会抛 KeyError
     try:
         tpl.format(fault_description="x", collect_manifest="y", evidence_facts="z", device_outputs="{}")
@@ -363,10 +524,16 @@ def main():
         test_collect_commands_cover_layer2,
         test_collect_commands_light_for_ping,
         test_collect_commands_protocol_keywords,
+        test_collect_commands_routing_protocol_views,
+        test_collect_commands_wlan_views,
         test_parse_vlan_table,
         test_parse_port_vlan,
         test_parse_interface_and_ip_brief,
         test_parse_config_blocks,
+        test_parse_routing_protocol_runtime,
+        test_parse_config_protocol_and_wlan,
+        test_wlan_runtime_evidence_layers,
+        test_protocol_unsupported_is_gap_not_failure,
         test_facts_report_vlan_created,
         test_management_port_marked_irrelevant,
         test_legacy_collection_records_gap_not_conclusion,

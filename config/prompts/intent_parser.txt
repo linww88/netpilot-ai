@@ -45,6 +45,37 @@
         network（网段，推荐带前缀写法如 "10.0.0.0/24"，也可给 network + wildcard）、
         wildcard（通配符，默认 0.0.0.255）、router_id（可选）
 
+【config_bgp】IPv4 BGP 配置
+  参数：as_number（本地 AS，必填）、router_id（可选）、
+        peer + peer_as（对端地址与 AS，可选）、network/networks（宣告网段，带前缀）、
+        import_routes（可选字符串数组，direct/static/ospf/rip/isis/bgp）
+
+【config_rip】RIP 配置
+  参数：process（默认 1）、version（通常 2）、network/networks（自然网段，如 10.0.0.0）、
+        summary=false 或 undo_summary=true（关闭自动汇总）、import_routes（可选）
+
+【config_isis】IS-IS 配置
+  参数：process（默认 1）、network_entity 或 net（NET，必填）、is_level（level-1/level-2/level-1-2）
+
+【config_wlan_ssid】WLAN SSID 模板
+  参数：name 或 ssid（SSID 名称，必填）
+
+【config_vap_profile】WLAN VAP 模板
+  参数：name（模板名，必填）、ssid_profile（引用的 SSID 模板名）、
+        service_vlan（业务 VLAN）、security_profile（安全模板名）、
+        forward_mode（tunnel/direct）、vap_enable（默认 true）
+
+【config_security_profile】WLAN 安全模板
+  参数：name（模板名，必填）、security_policy（open/wpa/wpa2/wpa-wpa2/wpa3-sae，
+        可附 802.1x 或 psk）、key_type（pass-phrase/hex）、key（PSK 密钥）、cipher（aes 等）
+
+【config_ap_group】WLAN AP 组
+  参数：name（AP 组名，必填）、vap_profile（引用的 VAP 模板）、
+        wlan_id（默认 1）、radio（默认 all）、service_vlan（可选）
+
+【config_ap_binding】将 AP 加入 AP 组（目标设备应填 AC，不是 AP）
+  参数：name 或 ap_name（AP 名）、ap_group（AP 组名）
+
 【config_static_route】静态路由
   参数：destination（目的网段，推荐 "192.168.2.0/24"）、mask（可选）、
         next_hop（下一跳）、preference（可选）
@@ -67,6 +98,10 @@
    - 提到 "子接口"/"单臂路由"/"Dot1q"/"封装 VLAN" 时必须用 config_subinterface，
      interface 填**物理主接口**（去掉 .2 这类子接口后缀），
      每个子接口的 VLAN 与 IP 按原文顺序一一对应写进 sub_interfaces。
+   - WLAN 配置优先使用 config_wlan_ssid / config_vap_profile / config_security_profile /
+     config_ap_group / config_ap_binding；不要把“配置 SSID”误解析成二层 VLAN。
+   - “将 AP1 加入 AP 组 g1”若在 AC 上执行，device 必须填 AC 设备名，name 填 AP1；
+     不能把下发目标误设为 AP1。
 4. 中文标点（，、；）等价于英文逗号，VLAN 列表中的中文序号要转成整数。
 5. 接口名不要改写、不要补全，保持用户原样（"G0/0/1" 就输出 "G0/0/1"）。
 6. 只输出 JSON 数组，禁止使用 ``` 代码块包裹，禁止输出任何解释文字。
@@ -104,5 +139,21 @@
 示例8（单臂路由 / dot1q 子接口 —— 多个子接口合并为一个任务）
 用户指令：在R1的G0/0/1接口配置子接口分别是2和3，ip分别是192.168.2.254/24，192.168.3.254/24，分别封装Dot1q vlan2、3实现VLAN间互访（单臂路由）
 输出：[{{"device": "R1", "action": "config_subinterface", "parameters": {{"interface": "G0/0/1", "sub_interfaces": [{{"vid": 2, "ip": "192.168.2.254", "mask": 24}}, {{"vid": 3, "ip": "192.168.3.254", "mask": 24}}]}}}}]
+
+示例9（BGP）
+用户指令：在R1上配置BGP 65001，Router ID 1.1.1.1，对端2.2.2.2 AS 65002，宣告10.0.0.0/24
+输出：[{{"device": "R1", "action": "config_bgp", "parameters": {{"as_number": 65001, "router_id": "1.1.1.1", "peer": "2.2.2.2", "peer_as": 65002, "network": "10.0.0.0/24"}}}}]
+
+示例10（WLAN SSID 与 VAP 模板，必须拆成两个任务）
+用户指令：在AC1上创建SSID student，VAP模板vap1绑定SSID student、业务VLAN 10、安全模板sec1，隧道转发
+输出：[{{"device": "AC1", "action": "config_wlan_ssid", "parameters": {{"name": "student"}}}}, {{"device": "AC1", "action": "config_vap_profile", "parameters": {{"name": "vap1", "ssid_profile": "student", "service_vlan": 10, "security_profile": "sec1", "forward_mode": "tunnel"}}}}]
+
+示例11（WLAN AP 组与 AP 绑定）
+用户指令：在AC1上创建AP组g1，将VAP模板vap1应用到radio 1，并把AP1加入g1
+输出：[{{"device": "AC1", "action": "config_ap_group", "parameters": {{"name": "g1", "vap_profile": "vap1", "wlan_id": 1, "radio": "1"}}}}, {{"device": "AC1", "action": "config_ap_binding", "parameters": {{"ap_name": "AP1", "ap_group": "g1"}}}}]
+
+示例12（协议状态查询）
+用户指令：查看R1的BGP邻居状态
+输出：[{{"device": "R1", "action": "show_command", "parameters": {{"command": "display bgp ipv4 peer"}}}}]
 
 只输出 JSON 数组，不要其他内容。

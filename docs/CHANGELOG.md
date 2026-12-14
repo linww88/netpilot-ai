@@ -959,7 +959,52 @@ quit
 
 ---
 
-## 18. 文档更新
+## 18. 优化：路由协议与 WLAN 的分层证据采集
+
+### 审计发现
+
+- **路由协议视角单一**：原先只有 OSPF 关键词会追加 `display ospf peer brief`；
+  BGP、RIP、IS-IS、OSPFv3、VRRP、IPv6 路由缺少对应运行态证据。路由表只能证明
+  “有没有路由”，不能证明协议进程、邻居、接口、AS/Area、网段宣告是否正常。
+- **WLAN 完全没有证据链**：SSID/VAP/安全模板、AP 在线、CAPWAP、AP 组、射频、终端关联
+  都未采集，模型只能凭当前配置猜，容易把“AP 离线”误判成“WLAN 未配置”。
+- **查询规则误命中**：本地规则中通用“路由”排在协议关键词前，BGP/RIP/IS-IS 查询会被
+  误查成 IPv4 路由表；`CAPWAP状态` 还会被 `ap状态` 子串提前命中。
+- **配置能力缺口**：意图提示词与命令模板没有 WLAN SSID/VAP/安全模板/AP 组规范，
+  BGP/RIP/IS-IS 也缺少常见确定性模板。
+
+### 修复内容
+
+- **按故障域采集**（`build_collect_commands()`）：
+  - OSPF：brief / peer / interface / error；OSPFv3 使用独立 IPv6 视角且不混入 IPv4 OSPF；
+  - BGP：peer / IPv4 peer / routing-table；RIP：进程与接口；IS-IS：peer / route / brief / interface；
+  - VRRP、IPv6 接口/路由、DHCP server/relay、ACL 按关键词补齐；
+  - WLAN：AC 全局、AP、AP 组、SSID、VAP、安全/流量模板、终端、CAPWAP、射频十路证据。
+  - 未说明协议的“邻居”保留 OSPF/BGP/IS-IS/LLDP 多视角；明确协议时不乱拉其它协议。
+- **确定性事实解析**：新增 OSPF/BGP 邻居行与 FSM 状态、协议/WLAN 配置视图切分、
+  静态路由与协议配置提取、WLAN 状态关键词与明确 Total 数量解析。
+  命令不支持、未执行、空回显统一记为证据缺口，不参与否定判断。
+- **提示词约束**：新增路由协议分层取证与 WLAN 四层取证规则；明确
+  “SSID/VAP 模板存在不代表 AP 上线”“AP 离线不代表模板不存在”。
+- **配置与查询**：
+  - 新增 BGP/RIP/IS-IS 常见模板；
+  - 新增 WLAN SSID、VAP、安全模板、AP 组、AP 绑定模板，使用 AC6000 VRP 的
+    `ssid-profile`、`service-vlan vlan-id`、`ap-group` 等正确视图与语法；
+  - 本地规则支持协议/WLAN 专用查询，AP 绑定任务的下发目标正确设为 AC；
+  - 意图/命令提示词补齐规范与示例。
+- **长回显读取**：`device_manager` 将协议与 WLAN display 命令纳入自动翻页读取，避免只拿第一页。
+
+### 验证
+
+- 新增 `tests/test_protocol_wlan_commands.py` 59 项；
+- `tests/test_fault_diagnosis.py` 扩充至 106 项；
+- `pytest tests/` 86 passed；
+- 真实 DeepSeek 场景验证：BGP Established / Active、WLAN AP offline / online，
+  结论按“配置存在性 / 邻居状态 / AP 在线 / 终端关联”分层给出。
+
+---
+
+## 19. 文档更新
 
 | 文件 | 更新内容 |
 | --- | --- |
@@ -973,7 +1018,7 @@ quit
 
 ---
 
-## 19. 测试与验证汇总
+## 20. 测试与验证汇总
 
 ### 离线测试套件（不依赖真实设备与网络）
 
@@ -989,8 +1034,9 @@ quit
 | `tests/test_app_startup.py` | 9 | set_page_config 顺序、**禁止 expander 嵌套**（AST 静态检查 + Streamlit AppTest 运行时检查） |
 | `tests/test_vrp_commands.py` | 51 | Trunk / Access / Hybrid / SVI / OSPF / 静态路由的命令正确性，**单臂路由 dot1q 子接口**（含 ARP 兜底），接口名与 VLAN 写法归一化 |
 | `tests/test_rule_parser.py` | 44 | 本地规则解析（无 AI 兜底）：设备抽取、接口/VLAN/IP/OSPF/路由、**单臂路由子接口**识别 |
-| `tests/test_fault_diagnosis.py` | 69 | **故障诊断证据链**：采集命令按问题类型选取、`display vlan`/`display port vlan`/接口/配置块解析、事实生成、证据缺口标注、提示词契约、端到端 Mock、旧结构兼容、非 JSON 降级 |
-| **合计** | **310** | **全部通过**（pytest 收集到 68 个测试函数，其余为脚本风格断言） |
+| `tests/test_fault_diagnosis.py` | 106 | **故障诊断证据链**：采集命令按问题类型选取、`display vlan`/`display port vlan`/接口/配置块解析、事实生成、证据缺口标注、提示词契约、端到端 Mock、旧结构兼容、非 JSON 降级 |
+| `tests/test_protocol_wlan_commands.py` | 59 | BGP/RIP/IS-IS/WLAN 命令模板、协议/WLAN 专用查询、AP 绑定目标、提示词语法契约 |
+| **合计** | **406** | **全部通过**（pytest 收集到 86 个测试函数，其余为脚本风格断言） |
 
 ### 真实环境验证
 
@@ -1007,38 +1053,39 @@ quit
 | set_page_config 顺序 | 8/8 离线测试通过；AppTest 实际运行无异常，标题正常渲染 |
 | 移除所有设备 | 17/17 离线测试通过；AppTest 实跑「点击 → 取消 → 再点击 → 确认」三条路径，0 异常，设备数归零 |
 | 单臂路由子接口 | 真实 DeepSeek + 本地规则双路径输出一致，两个子接口均带 `arp broadcast enable`；AppTest 端到端 0 异常 |
-| 故障诊断（VLAN 是否配置成功） | 真实 DeepSeek 正例判为「配置成功」、反例判为「配置失败」，均附逐条证据；离线 69 项通过 |
+| 故障诊断（VLAN 是否配置成功） | 真实 DeepSeek 正例判为「配置成功」、反例判为「配置失败」，均附逐条证据；离线 106 项通过 |
 
 ---
 
-## 20. 改动文件清单
+## 21. 改动文件清单
 
-### 代码文件（10 个）
+### 代码文件（13 个）
 
 | 文件 | 主要改动 |
 | --- | --- |
 | `config/config.yaml` | DeepSeek 默认配置、扫描参数、Provider 预设 |
 | `src/ai/llm_client.py` | 多 Provider 架构、参数解析重写、**无 Key 降级模式与 `LLMUnavailableError`** |
 | `src/ai/intent_parser.py` | JSON 提取容错（四种形态）、**AI 不可用时异常上抛** |
-| `src/ai/fault_diagnosis.py` | **AI 不可用时异常上抛**，其余异常结构化返回；**分层证据采集 `build_collect_commands()`、五类回显解析器、`summarize_evidence()` 确定性事实、证据缺口标注、结果字段归一化** |
-| `src/ai/command_gen.py` | 修复 `{task}` KeyError、补齐模板、命令注释预览、**AI 异常放行**、**dot1q 子接口模板与 `_ensure_dot1q_arp()` 全局兜底** |
-| `src/connection/device_manager.py` | 端口扫描、设备识别、自动命名、名称解析、会话恢复、回显清理、配置读取、**批量移除 `remove_all_devices()`** |
+| `src/ai/rule_parser.py` | 新增协议/WLAN 专用查询与 BGP/RIP/IS-IS/WLAN 配置规则 |
+| `src/ai/fault_diagnosis.py` | **AI 不可用时异常上抛**，其余异常结构化返回；**分层证据采集 `build_collect_commands()`、VLAN/路由协议/WLAN 回显解析器、`summarize_evidence()` 确定性事实、证据缺口标注、结果字段归一化** |
+| `src/ai/command_gen.py` | 修复 `{task}` KeyError、补齐模板、命令注释预览、**AI 异常放行**、**dot1q 子接口模板与 `_ensure_dot1q_arp()` 全局兜底**、**BGP/RIP/IS-IS 与 WLAN SSID/VAP/安全模板/AP 组/AP 绑定模板** |
+| `src/connection/device_manager.py` | 端口扫描、设备识别、自动命名、名称解析、会话恢复、回显清理、配置读取、**批量移除 `remove_all_devices()`**、**协议/WLAN 长回显自动翻页** |
 | `src/executor/config_executor.py` | 设备名解析、未匹配任务记录 |
 | `src/topology/builder.py` | 图重置（新增 `clear()`）、hostname 归一化、链路去重、UTF-8 |
 | `src/topology/collector.py` | 新增 LLDP 收敛等待 `wait_lldp_convergence()` 与邻居行数统计 |
 | `src/topology/visualizer.py` | 中文字体、节点标签 |
 | `src/utils/db.py` | 元信息字段、旧库自动迁移、**清空设备表 `delete_all_devices()`** |
-| `src/main.py` | 侧边栏扫描 UI、设备卡片、**移除所有设备（二次确认）**、解析双视图、执行结果渲染、配置读取 UI、拓扑页刷新/清空/收敛等待、**故障诊断按问题类型采集证据 + 结论/证据/缺口/复核命令渲染 + 证据原文展开** |
+| `src/main.py` | 侧边栏扫描 UI、设备卡片、**移除所有设备（二次确认）**、解析双视图、执行结果渲染、配置读取 UI、拓扑页刷新/清空/收敛等待、**故障诊断按故障域采集路由协议/WLAN 证据 + 结论/证据/缺口/复核命令渲染 + 证据原文展开** |
 
-### 提示词文件（2 个）
+### 提示词文件（4 个）
 
 | 文件 | 改动 |
 | --- | --- |
-| `config/prompts/intent_parser.txt` | 新增解析规则（必须解析设备名、多设备分别生成、禁止代码块）、**`config_subinterface` 规范与示例 8** |
-| `config/prompts/command_gen.txt` | 占位符与代码调用对齐、**dot1q 子接口命令顺序与 ARP 必需规则** |
-| `config/prompts/fault_diagnosis.txt` | **重写**：证据优先级、禁止「没看到 = 没有」、分层取证、管理口不作判据、尊重用户前提、结论/证据/证据缺口/复核命令输出规范 |
+| `config/prompts/intent_parser.txt` | 新增解析规则、`config_subinterface` 规范与示例 8、**BGP/RIP/IS-IS 与 WLAN SSID/VAP/安全模板/AP 组/AP 绑定**意图规范与示例 |
+| `config/prompts/command_gen.txt` | 占位符与代码调用对齐、dot1q 子接口命令顺序与 ARP 必需规则、**BGP/RIP/IS-IS 与 WLAN AC6000 VRP 视图/命令顺序**规则 |
+| `config/prompts/fault_diagnosis.txt` | **重写**：证据优先级、禁止「没看到 = 没有」、分层取证、管理口不作判据、尊重用户前提、**路由协议与 WLAN 分层规则**、结论/证据/证据缺口/复核命令输出规范 |
 
-### 测试文件（13 个，其中 10 个新增）
+### 测试文件（14 个，其中 11 个新增）
 
 | 文件 | 状态 |
 | --- | --- |
@@ -1051,7 +1098,8 @@ quit
 | `tests/test_app_startup.py` | 新增 |
 | `tests/test_device_manager.py` | 现有文件，断言同步当前实现 |
 | `tests/test_deepseek.py` | 真实接口测试脚本 |
-| `tests/test_fault_diagnosis.py` | 新增（66 项，故障诊断证据链） |
+| `tests/test_fault_diagnosis.py` | 新增（106 项，故障诊断证据链） |
+| `tests/test_protocol_wlan_commands.py` | 新增（59 项，路由协议/WLAN 配置与查询） |
 
 ### 环境与文档
 

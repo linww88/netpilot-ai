@@ -40,6 +40,37 @@ _IFACE_FULL_RE = re.compile(
 _IFACE_VLANIF_RE = re.compile(r"\b(vlanif\s*\d+)\b", re.IGNORECASE)
 
 _SHOW_MAP = [
+    # 协议专用查询必须排在通用“路由”之前，否则 BGP/RIP/IS-IS 会被误查成 IPv4 路由表
+    ("ospfv3邻居", "display ospfv3 peer brief"),
+    ("ospfv3接口", "display ospfv3 interface"),
+    ("ospf邻居", "display ospf peer brief"),
+    ("ospf接口", "display ospf interface"),
+    ("ospf错误", "display ospf error"),
+    ("ospf", "display ospf brief"),
+    ("bgp邻居", "display bgp ipv4 peer"),
+    ("bgp路由表", "display bgp routing-table"),
+    ("bgp", "display bgp peer"),
+    ("isis邻居", "display isis peer"),
+    ("isis路由", "display isis route"),
+    ("isis接口", "display isis interface"),
+    ("isis", "display isis brief"),
+    ("rip", "display rip"),
+    ("vrrp", "display vrrp"),
+    ("ipv6路由表", "display ipv6 routing-table"),
+    ("ipv6接口", "display ipv6 interface brief"),
+    ("capwap", "display capwap client brief"),
+    ("无线ap状态", "display ap all"),
+    ("ap上线", "display ap all"),
+    ("ap状态", "display ap all"),
+    ("capwap", "display capwap client brief"),
+    ("终端状态", "display station all"),
+    ("终端关联", "display station all"),
+    ("vap模板", "display vap-profile all"),
+    ("ssid", "display ssid all"),
+    ("安全模板", "display security-profile all"),
+    ("ap组", "display ap-group all"),
+    ("无线状态", "display wlan ac"),
+    ("射频状态", "display radio all"),
     ("路由表", "display ip routing-table"),
     ("路由", "display ip routing-table"),
     ("接口状态", "display ip interface brief"),
@@ -84,29 +115,49 @@ class RuleParser:
                 return [self._task(devices[0] if devices else "", "show_command",
                                    {"command": cmd})]
 
-        # 2) OSPF
+        # 2) WLAN 模板/AP 组（AC 上的配置，不是二层交换机 VLAN）
+        if self._is_wlan(t) and devices:
+            wlan_tasks = self._parse_wlan(raw, t, devices)
+            if wlan_tasks:
+                return wlan_tasks
+
+        # 3) BGP / RIP / IS-IS
+        if "bgp" in t:
+            tasks = self._parse_bgp(raw, t, devices)
+            if tasks:
+                return tasks
+        if re.search(r"(?<![a-z])rip(?![a-z])", t) or "rip协议" in t:
+            tasks = self._parse_rip(raw, t, devices)
+            if tasks:
+                return tasks
+        if "isis" in t or "is-is" in t:
+            tasks = self._parse_isis(raw, t, devices)
+            if tasks:
+                return tasks
+
+        # 4) OSPF
         if "ospf" in t:
             return self._parse_ospf(raw, t, devices)
 
-        # 3) 静态路由
+        # 5) 静态路由
         if "静态路由" in raw or "静态路" in raw or "route-static" in t:
             return self._parse_static_route(raw, t, devices)
 
-        # 4) VLAN 三层接口（SVI / 网关）
+        # 6) VLAN 三层接口（SVI / 网关）
         if self._is_vlanif(t) and devices:
             return self._parse_vlanif(raw, t, devices[0])
 
-        # 4.5) 单臂路由 / dot1q 子接口
+        # 6.5) 单臂路由 / dot1q 子接口
         if self._is_subinterface(t) and devices:
             subs = self._parse_subinterface(raw, t, devices[0], iface)
             if subs:
                 return subs
 
-        # 5) 接口配置（Trunk / Access / Hybrid / IP）
+        # 7) 接口配置（Trunk / Access / Hybrid / IP）
         if iface and devices:
             return [self._parse_interface(raw, t, devices[0], iface)]
 
-        # 6) 创建 VLAN
+        # 8) 创建 VLAN
         if self._is_vlan_create(t) and devices:
             vids = self._extract_vlans(raw)
             if vids:
@@ -233,6 +284,158 @@ class RuleParser:
         return [self._task(device, "config_subinterface",
                            {"interface": base, "sub_interfaces": entries})]
 
+    def _parse_bgp(self, raw: str, t: str,
+                   devices: List[str]) -> List[Dict[str, Any]]:
+        if not devices:
+            return []
+        m = re.search(r"bgp\s*(\d+)", t)
+        if not m:
+            return []
+        params: Dict[str, Any] = {"as_number": int(m.group(1))}
+        m = re.search(r"router[ -]?id\s*[:：]?\s*(\d{1,3}(?:\.\d{1,3}){3})", t)
+        if m:
+            params["router_id"] = m.group(1)
+        # 邻居 2.2.2.2 AS 65002 / 对端2.2.2.2，AS号65002
+        m = re.search(r"(?:邻居|对端|peer)\s*(\d{1,3}(?:\.\d{1,3}){3})\s*(?:,|，|\s)*"
+                      r"(?:as(?:号|号码)?\s*)?(\d{1,5})", t)
+        if m:
+            params["peer"] = m.group(1)
+            params["peer_as"] = int(m.group(2))
+        nets = re.findall(r"\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}", raw)
+        if nets:
+            params["networks"] = nets
+        return [self._task(dev, "config_bgp", dict(params)) for dev in devices]
+
+    def _parse_rip(self, raw: str, t: str,
+                   devices: List[str]) -> List[Dict[str, Any]]:
+        if not devices:
+            return []
+        m = re.search(r"(?<![a-z])rip\s*(\d+)?", t)
+        params: Dict[str, Any] = {"process": int(m.group(1)) if m and m.group(1) else 1,
+                                  "version": 2}
+        nets = [f"{ip}/{prefix}" for ip, prefix in self._extract_ip_list(raw) if prefix]
+        if nets:
+            params["networks"] = nets
+        if "关闭自动汇总" in raw or "不自动汇总" in raw:
+            params["undo_summary"] = True
+        return [self._task(dev, "config_rip", dict(params)) for dev in devices]
+
+    def _parse_isis(self, raw: str, t: str,
+                    devices: List[str]) -> List[Dict[str, Any]]:
+        if not devices:
+            return []
+        m = re.search(r"\bisis\s*(\d+)?", t)
+        net = re.search(r"\b[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2,6}\.[0-9A-Fa-f]{2}\b", raw)
+        if not net:
+            return []
+        params: Dict[str, Any] = {
+            "process": int(m.group(1)) if m and m.group(1) else 1,
+            "network_entity": net.group(0),
+        }
+        if "level-1-2" in t or "level1-2" in t:
+            params["is_level"] = "level-1-2"
+        elif "level-2" in t or "level2" in t:
+            params["is_level"] = "level-2"
+        return [self._task(dev, "config_isis", dict(params)) for dev in devices]
+
+    @staticmethod
+    def _is_wlan(t: str) -> bool:
+        return any(k in t for k in ("wlan", "ssid", "vap", "无线", "ap组",
+                                    "安全模板", "capwap"))
+
+    def _parse_wlan(self, raw: str, t: str,
+                    devices: List[str]) -> List[Dict[str, Any]]:
+        """解析 AC 上常见 WLAN 配置；AP 绑定任务的下发目标始终是 AC。"""
+        if not devices:
+            return []
+        # 在“AC1上把AP1加入g1”中，AC1 是首个设备，AP1 只是被管理对象。
+        device = devices[0]
+        tasks: List[Dict[str, Any]] = []
+
+        # AP 加入 AP 组
+        if "ap组" in t or "ap组" in t:
+            m = re.search(r"(?:把|将)?\s*(AP\d+)\s*(?:加入|归入|分配到|关联到)\s*(?:AP组)?\s*([A-Za-z0-9_-]+)",
+                          raw, re.I)
+            if m:
+                tasks.append(self._task(device, "config_ap_binding", {
+                    "ap_name": m.group(1), "ap_group": m.group(2),
+                }))
+
+        # SSID 模板
+        m = re.search(r"(?:创建|配置|新建)\s*(?:一个)?\s*SSID(?:模板)?\s*(?:名称为|名为|名称是|为|:：)?\s*([^，。；,;]+)",
+                      raw, re.I)
+        if m:
+            name = m.group(1).strip().strip("「」\"' ")
+            # 若后面紧接“并/且/VAP”，只取第一个词，避免把后续任务吞进 SSID
+            name = re.split(r"(?:并|且|然后|同时)", name)[0].strip()
+            if name:
+                tasks.append(self._task(device, "config_wlan_ssid", {"name": name}))
+
+        # VAP 模板
+        m = re.search(r"VAP(?:模板)?\s*([A-Za-z0-9_-]+)", raw, re.I)
+        vap_prefix = raw[:m.start()] if m else ""
+        vap_is_reference = bool(m and re.search(r"(?:将|把|应用|引用|绑定)\s*$", vap_prefix))
+        if m and not vap_is_reference:
+            params: Dict[str, Any] = {"name": m.group(1)}
+            ssid = re.search(r"(?:绑定|引用)\s*SSID(?:模板)?\s*([A-Za-z0-9_-]+)", raw, re.I)
+            if ssid:
+                params["ssid_profile"] = ssid.group(1)
+            vlan = re.search(r"业务\s*VLAN\s*(\d+)", raw, re.I)
+            if vlan:
+                params["service_vlan"] = int(vlan.group(1))
+            sec = re.search(r"安全模板\s*([A-Za-z0-9_-]+)", raw, re.I)
+            if sec:
+                params["security_profile"] = sec.group(1)
+            if "隧道转发" in raw:
+                params["forward_mode"] = "tunnel"
+            elif "直接转发" in raw:
+                params["forward_mode"] = "direct"
+            tasks.append(self._task(device, "config_vap_profile", params))
+
+        # AP 组
+        m = re.search(r"(?:创建|配置|新建)?\s*AP组\s*([A-Za-z0-9_-]+)", raw, re.I)
+        group_prefix = raw[:m.start()] if m else ""
+        group_is_binding_target = bool(m and re.search(r"(?:加入|归入|分配到|关联到)\s*$", group_prefix))
+        if m and not group_is_binding_target:
+            params = {"name": m.group(1)}
+            vap = re.search(r"(?:应用|引用|绑定)\s*VAP模板\s*([A-Za-z0-9_-]+)", raw, re.I)
+            if vap:
+                params["vap_profile"] = vap.group(1)
+            radio = re.search(r"radio\s*(\d+|all)", raw, re.I)
+            if radio:
+                params["radio"] = radio.group(1).lower()
+            tasks.append(self._task(device, "config_ap_group", params))
+
+        # 安全模板
+        m = re.search(r"(?:创建|配置|新建)\s*安全模板\s*([A-Za-z0-9_-]+)", raw, re.I)
+        if m:
+            params = {"name": m.group(1)}
+            if "开放" in raw:
+                params["security_policy"] = "open"
+            elif "wpa-wpa2" in t or "wpa2-wpa" in t:
+                params["security_policy"] = "wpa-wpa2"
+            elif "wpa3" in t:
+                params["security_policy"] = "wpa3-sae"
+            elif "wpa2" in t:
+                params["security_policy"] = "wpa2"
+            elif "wpa" in t:
+                params["security_policy"] = "wpa"
+            pwd = re.search(r"(?:密码|密钥|PSK)\s*(?:为|是|:：)?\s*([^\s，。；,;]+)", raw, re.I)
+            if pwd:
+                params["key"] = pwd.group(1).strip("「」\"'")
+            tasks.append(self._task(device, "config_security_profile", params))
+
+        # 模板引用有依赖顺序：SSID/安全模板 → VAP → AP 组 → AP 绑定。
+        priority = {
+            "config_wlan_ssid": 0,
+            "config_security_profile": 1,
+            "config_vap_profile": 2,
+            "config_ap_group": 3,
+            "config_ap_binding": 4,
+        }
+        tasks.sort(key=lambda task: priority.get(task.get("action"), 99))
+        return tasks
+
     def _parse_ospf(self, raw: str, t: str,
                     devices: List[str]) -> List[Dict[str, Any]]:
         if not devices:
@@ -304,7 +507,8 @@ class RuleParser:
     def _is_device_token(token: str) -> bool:
         """排除 vlan10 / area0 / ospf1 等非设备标识"""
         low = token.lower()
-        blocked = ("vlan", "area", "ospf", "bgp", "acl", "rip", "isis", "ge", "eth")
+        blocked = ("vlan", "area", "ospf", "bgp", "acl", "rip", "isis", "ge", "eth",
+                   "ssid", "vap", "wlan", "capwap", "radio", "dhcp", "vrrp")
         if any(low.startswith(b) for b in blocked):
             return False
         # 设备名习惯首字母大写（R1 / S1 / AR2）
@@ -405,13 +609,14 @@ class RuleParser:
     def _is_show(t: str) -> bool:
         if not any(k in t for k in ("查看", "显示", "查询", "show", "看一")):
             return False
-        # 含"配置/设为/改为/创建/加入"视为配置意图，不是查询
-        if any(k in t for k in ("配置", "设为", "设置", "改为", "创建", "加入", "允许")):
+        # 含明确配置动词时视为配置意图；"查看/查询…配置"仍属于查询。
+        if any(k in t for k in ("设为", "设置", "改为", "创建", "新建", "加入", "允许", "下发")):
             return False
         return True
 
     @staticmethod
     def _show_command(t: str) -> Optional[str]:
+        t = t.replace("is-is", "isis")
         for key, cmd in _SHOW_MAP:
             if key in t:
                 return cmd

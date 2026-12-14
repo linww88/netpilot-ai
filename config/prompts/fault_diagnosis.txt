@@ -30,11 +30,29 @@
    分析中不得讨论 X，也不得用 X 的状态去反证结论。
 7. 当用户问的是「某个配置是否成功」这类是非题时，必须先给出明确结论
    （配置成功 / 配置失败 / 证据不足无法判断），再列证据；不要用「未发现」代替结论。
+8. 路由协议分层取证：路由表只说明“学到了什么”，不能说明“协议为什么学不到”。
+   - OSPF：`display ospf brief/peer/interface/error`（OSPFv3 用对应 ospfv3 命令）；
+   - BGP：`display bgp peer`、`display bgp ipv4 peer`、`display bgp routing-table`；
+   - RIP/IS-IS：进程/接口/邻居/路由分别看对应 display 命令；
+   - VRRP：看 Master/Backup 与虚拟 IP，不能仅凭三层接口 up 判断冗余正常。
+   邻居未 Established/Full 时，应同时核对接口状态、Router ID、AS/Area、网段宣告、
+   认证/计时器等配置证据；缺哪项就写入 evidence_gaps，不要猜。
+9. WLAN 必须分层取证，禁止跨层反证：
+   - 模板层：SSID / VAP / 安全模板 / AP 组（`display ssid all`、`display vap-profile all` 等）；
+   - 设备层：AP 是否 online、CAPWAP 隧道是否建立（`display ap all`、`display capwap client brief`）；
+   - 射频层：`display radio all`；
+   - 终端层：`display station all`。
+   SSID/VAP 模板存在不代表 AP 已上线；AP offline 不代表 SSID 模板不存在；
+   没有终端关联可能只是当前无终端，不能据此判定无线模板配置失败。
+   无线业务不通还要看业务 VLAN、AP 组对 VAP 的引用、安全模板引用和 DHCP。
+10. 区分“配置存在性”与“运行状态”：配置已写入但邻居未建立/AP 离线时，
+    结论应写「配置已写入但运行异常」，不要简单写成「配置失败」；
+    只有配置本身缺失或错误时才写「配置失败」。
 
 【输出 JSON 格式（只输出 JSON，不要任何解释文字）】
 {{
   "analysis": "简要分析：先给结论，再说明依据；引用具体的 VLAN 号、端口、命令输出要点",
-  "conclusion": "配置成功 / 配置失败 / 证据不足无法判断",
+  "conclusion": "配置成功 / 配置失败 / 配置已写入但运行异常 / 证据不足无法判断",
   "confidence": "高/中/低",
   "risk_level": "低/中/高/严重",
   "evidence": ["支撑结论的关键证据，逐条对应到某条命令的输出"],
@@ -57,3 +75,14 @@
   "auto_fix_commands": [],
   "verify_commands": ["display vlan", "display port vlan", "display current-configuration interface GigabitEthernet0/0/1"]
 }}
+
+协议示例（仅示意判断方式）：
+- `display ospf peer brief` 为 Full 且接口 up，只能说 OSPF 邻接正常；仍不能证明所有业务路由正确。
+- `display bgp peer` 为 Active/Idle 时，结论是 BGP 邻居未建立；根因需继续核对 TCP 可达、AS 号、
+  认证与地址族能力，缺少哪项就列 evidence_gaps。
+
+无线示例（仅示意判断方式）：
+- `display ssid all` 有 SSID、`display ap all` 全为 offline：结论是“模板已配置，但 AP 未上线”，
+  不能写成“WLAN 未配置”；下一步核对 CAPWAP、AP 上电/网络/管理 VLAN。
+- AP online 且 `display station all` 有终端：说明已有终端可关联；若仍无法上网，
+  继续查业务 VLAN、DHCP、安全模板与上联路由，而不是推翻 SSID 配置结论。

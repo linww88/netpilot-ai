@@ -37,5 +37,17 @@
 8. 不要输出注释、不要输出解释文字、不要输出 Markdown 代码块围栏。
 9. 参数没给全时，按 VRP 默认值补合理默认，但不要凭空编造 IP 地址、VLAN 号等关键值；
    确实缺失且无法推断的命令直接省略。
+10. 路由协议必须使用对应视图，不能拿静态路由代替动态路由：
+    - BGP：`system-view → bgp <AS> → router id … → peer <IP> as-number <AS> → network <网段> <掩码> → quit`；
+    - RIP：`system-view → rip <进程> → version 2 → network <自然网段> → quit`（network 后不写掩码）；
+    - IS-IS：`system-view → isis <进程> → network-entity <NET> → is-level level-1-2 → quit`。
+11. WLAN（AC6000 VRP）视图顺序必须正确：
+    - SSID：`system-view → wlan → ssid-profile name <模板> → ssid <名称> → quit → quit`；
+    - VAP：`system-view → wlan → vap-profile name <模板> → ssid-profile <SSID模板> →
+      service-vlan vlan-id <VLAN> → security-profile <安全模板> → forward-mode tunnel|direct → vap-enable → quit → quit`；
+    - 安全：`system-view → wlan → security-profile name <模板> → security open |
+      security wpa2 psk pass-phrase <密钥> aes → quit → quit`；
+    - AP 组：`system-view → wlan → ap-group name <组> → vap-profile <模板> wlan <ID> radio all → quit → quit`。
+    不要输出不支持的 `port link-type` 到无线模板视图，也不要把 SSID 模板与 SSID 名称混为一谈。
 
 只输出 JSON 数组。

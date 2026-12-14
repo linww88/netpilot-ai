@@ -92,6 +92,32 @@ class CommandGenerator:
             "area", "area_id", "network", "network_address", "networks",
             "wildcard", "wildcard_mask",
         },
+        "bgp": {
+            "process", "as_number", "as", "router_id", "router-id",
+            "peer", "peer_address", "peer_as", "peer_as_number",
+            "network", "networks", "mask", "import_routes", "address_family",
+        },
+        "rip": {
+            "process", "version", "network", "networks", "summary",
+            "import_routes", "undo_summary",
+        },
+        "isis": {
+            "process", "network_entity", "net", "is_level", "level",
+        },
+        "wlan_ssid": {"name", "ssid", "profile_name", "description"},
+        "vap_profile": {
+            "name", "profile_name", "ssid", "ssid_profile", "service_vlan",
+            "vlan", "vlan_id", "security_profile", "forward_mode", "vap_enable",
+        },
+        "security_profile": {
+            "name", "profile_name", "policy", "security_policy", "auth_method",
+            "key_type", "key", "password", "cipher",
+        },
+        "ap_group": {
+            "name", "group_name", "profile_name", "vap_profile", "wlan_id",
+            "radio", "service_vlan", "vlan_id",
+        },
+        "ap_binding": {"name", "ap_name", "ap", "ap_group", "group"},
         "static_route": {
             "destination", "dest", "network", "mask", "netmask", "prefix",
             "next_hop", "nexthop", "gateway", "preference", "description", "desc",
@@ -120,6 +146,14 @@ class CommandGenerator:
             "config_svi": self._gen_vlanif,
             "config_vlan_interface": self._gen_vlanif,
             "config_ospf": self._gen_ospf,
+            "config_bgp": self._gen_bgp,
+            "config_rip": self._gen_rip,
+            "config_isis": self._gen_isis,
+            "config_wlan_ssid": self._gen_wlan_ssid,
+            "config_vap_profile": self._gen_vap_profile,
+            "config_security_profile": self._gen_security_profile,
+            "config_ap_group": self._gen_ap_group,
+            "config_ap_binding": self._gen_ap_binding,
             "config_static_route": self._gen_static_route,
             "config_vlan": self._gen_vlan,
             "config_acl": self._gen_acl,
@@ -145,6 +179,14 @@ class CommandGenerator:
             "config_vlan_interface": "vlanif",
             "config_vlan": "vlan",
             "config_ospf": "ospf",
+            "config_bgp": "bgp",
+            "config_rip": "rip",
+            "config_isis": "isis",
+            "config_wlan_ssid": "wlan_ssid",
+            "config_vap_profile": "vap_profile",
+            "config_security_profile": "security_profile",
+            "config_ap_group": "ap_group",
+            "config_ap_binding": "ap_binding",
             "config_static_route": "static_route",
             "config_acl": "acl",
             "show_command": "show",
@@ -796,6 +838,215 @@ class CommandGenerator:
         commands.append("quit")  # 退出 ospf 进程
         return commands
 
+    def _gen_bgp(self, params: Dict) -> List[str]:
+        """生成常见 IPv4 BGP 配置：进程、Router ID、对端、网段宣告。"""
+        as_number = self._pick(params, "as_number", "as")
+        if not as_number:
+            return []  # BGP 本地 AS 是关键值，不能猜
+        router_id = self._pick(params, "router_id", "router-id")
+        commands = ["system-view", f"bgp {as_number}"]
+        if router_id:
+            commands.append(f"router id {router_id}")
+        peer = self._pick(params, "peer", "peer_address")
+        peer_as = self._pick(params, "peer_as", "peer_as_number")
+        if peer and peer_as:
+            commands.append(f"peer {peer} as-number {peer_as}")
+
+        nets = params.get("networks")
+        raw_nets = list(nets) if isinstance(nets, (list, tuple)) else ([nets] if nets else [])
+        single = self._pick(params, "network", "network_address")
+        if single:
+            raw_nets.extend(single if isinstance(single, (list, tuple)) else [single])
+        for net in raw_nets:
+            text = str(net).strip()
+            if not text:
+                continue
+            if "/" in text:
+                addr, prefix = text.split("/", 1)
+                mask = self._to_netmask(prefix)
+                if mask:
+                    commands.append(f"network {addr.strip()} {mask}")
+            elif len(text.split()) == 2:
+                commands.append(f"network {text}")
+        imports = params.get("import_routes") or []
+        if isinstance(imports, str):
+            imports = [x for x in re.split(r"[,，\s]+", imports) if x]
+        allowed = {"direct", "static", "ospf", "rip", "isis", "bgp"}
+        for proto in imports:
+            p = str(proto).strip().lower()
+            if p in allowed:
+                commands.append(f"import-route {p}")
+        commands.append("quit")
+        return commands
+
+    def _gen_rip(self, params: Dict) -> List[str]:
+        """生成 RIPv2 配置。network 使用自然网段，不写通配符掩码。"""
+        process = self._pick(params, "process", "process_id") or 1
+        commands = ["system-view", f"rip {process}"]
+        version = self._pick(params, "version")
+        if version:
+            commands.append(f"version {version}")
+        nets = params.get("networks")
+        raw_nets = list(nets) if isinstance(nets, (list, tuple)) else ([nets] if nets else [])
+        single = self._pick(params, "network", "network_address")
+        if single:
+            raw_nets.extend(single if isinstance(single, (list, tuple)) else [single])
+        for net in raw_nets:
+            text = str(net).strip()
+            if "/" in text:
+                text = text.split("/", 1)[0]
+            if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", text):
+                commands.append(f"network {text}")
+        if params.get("undo_summary") is True or params.get("summary") is False:
+            commands.append("undo summary")
+        imports = params.get("import_routes") or []
+        if isinstance(imports, str):
+            imports = [x for x in re.split(r"[,，\s]+", imports) if x]
+        for proto in imports:
+            p = str(proto).strip().lower()
+            if p in {"direct", "static", "ospf", "isis", "bgp"}:
+                commands.append(f"import-route {p}")
+        commands.append("quit")
+        return commands
+
+    def _gen_isis(self, params: Dict) -> List[str]:
+        """生成 IS-IS 进程与 NET 配置。"""
+        process = self._pick(params, "process", "process_id") or 1
+        net = self._pick(params, "network_entity", "net")
+        if not net:
+            return []
+        commands = ["system-view", f"isis {process}"]
+        commands.append(f"network-entity {net}")
+        level = self._pick(params, "is_level", "level")
+        if level:
+            low = str(level).lower().replace("_", "-")
+            if low in ("1", "level-1"):
+                commands.append("is-level level-1")
+            elif low in ("2", "level-2"):
+                commands.append("is-level level-2")
+            else:
+                commands.append("is-level level-1-2")
+        commands.append("quit")
+        return commands
+
+    @staticmethod
+    def _wlan_value(value: Any) -> str:
+        """WLAN 名称含空格时加引号，普通名称保持 VRP 常见写法。"""
+        text = str(value).strip()
+        if any(ch.isspace() for ch in text) or '"' in text:
+            return json.dumps(text, ensure_ascii=False)
+        return text
+
+    def _gen_wlan_ssid(self, params: Dict) -> List[str]:
+        """创建 SSID 模板（AC6000 VRP：wlan → ssid-profile → ssid）。"""
+        name = self._pick(params, "profile_name", "name", "ssid")
+        if not name:
+            return []
+        ssid = self._pick(params, "ssid", "name", "profile_name")
+        commands = ["system-view", "wlan", f"ssid-profile name {self._wlan_value(name)}",
+                    f"ssid {self._wlan_value(ssid)}", "quit", "quit"]
+        return commands
+
+    def _gen_vap_profile(self, params: Dict) -> List[str]:
+        """创建 VAP 模板并引用 SSID/安全模板，配置业务 VLAN 与转发模式。"""
+        name = self._pick(params, "profile_name", "name")
+        if not name:
+            return []
+        commands = ["system-view", "wlan", f"vap-profile name {self._wlan_value(name)}"]
+        ssid = self._pick(params, "ssid_profile", "ssid")
+        if ssid:
+            commands.append(f"ssid-profile {self._wlan_value(ssid)}")
+        service_vlan = self._pick(params, "service_vlan", "vlan", "vlan_id")
+        if service_vlan:
+            vids = self._parse_vlan_ids(service_vlan)
+            if vids:
+                # AC6000 VRP 语法是 service-vlan vlan-id，不是 service-vlan vlan
+                commands.append(f"service-vlan vlan-id {vids[0]}")
+        security = self._pick(params, "security_profile")
+        if security:
+            commands.append(f"security-profile {self._wlan_value(security)}")
+        forward = self._pick(params, "forward_mode")
+        if forward:
+            mode = str(forward).strip().lower()
+            if mode in ("tunnel", "direct"):
+                commands.append(f"forward-mode {mode}")
+        if params.get("vap_enable") is not False:
+            commands.append("vap-enable")
+        commands.extend(["quit", "quit"])
+        return commands
+
+    def _gen_security_profile(self, params: Dict) -> List[str]:
+        """创建安全模板并配置开放/WPA-PSK/WPA2-PSK/WPA-WPA2-PSK 策略。"""
+        name = self._pick(params, "profile_name", "name")
+        if not name:
+            return []
+        commands = ["system-view", "wlan", f"security-profile name {self._wlan_value(name)}"]
+        raw_policy = str(self._pick(params, "security_policy", "policy", "auth_method") or "").lower()
+        raw_auth = str(params.get("auth_method") or "").lower()
+        policy = raw_policy.replace("_", "-")
+        if "wpa-wpa2" in policy or "wpa2-wpa" in policy:
+            policy = "wpa-wpa2"
+        elif "wpa3" in policy:
+            policy = "wpa3-sae"
+        elif "wpa2" in policy:
+            policy = "wpa2"
+        elif "wpa" in policy:
+            policy = "wpa"
+        elif "open" in policy or "开放" in policy:
+            policy = "open"
+        if policy:
+            if policy == "open":
+                commands.append("security open")
+            elif policy == "wpa3-sae":
+                key = self._pick(params, "key", "password")
+                if key:
+                    commands.append(f"security wpa3-sae psk pass-phrase {self._wlan_value(key)} aes")
+            elif policy in ("wpa", "wpa2", "wpa-wpa2"):
+                auth = "dot1x" if "802.1x" in raw_policy or "dot1x" in raw_auth else "psk"
+                if auth == "dot1x":
+                    commands.append(f"security {policy} dot1x aes")
+                else:
+                    key = self._pick(params, "key", "password")
+                    if key:
+                        key_type = str(self._pick(params, "key_type") or "pass-phrase").lower()
+                        if key_type not in ("pass-phrase", "hex"):
+                            key_type = "pass-phrase"
+                        cipher = str(self._pick(params, "cipher") or "aes").lower()
+                        if cipher not in ("aes", "tkip", "aes-tkip"):
+                            cipher = "aes"
+                        commands.append(f"security {policy} psk {key_type} {self._wlan_value(key)} {cipher}")
+        commands.extend(["quit", "quit"])
+        return commands
+
+    def _gen_ap_group(self, params: Dict) -> List[str]:
+        """创建 AP 组并引用 VAP 模板到指定射频。"""
+        name = self._pick(params, "group_name", "name")
+        if not name:
+            return []
+        commands = ["system-view", "wlan", f"ap-group name {self._wlan_value(name)}"]
+        vap = self._pick(params, "vap_profile", "profile_name")
+        if vap:
+            wlan_id = self._pick(params, "wlan_id") or 1
+            radio = self._pick(params, "radio") or "all"
+            line = f"vap-profile {self._wlan_value(vap)} wlan {wlan_id} radio {radio}"
+            service_vlan = self._pick(params, "service_vlan", "vlan_id")
+            if service_vlan:
+                vids = self._parse_vlan_ids(service_vlan)
+                if vids:
+                    line += f" service-vlan vlan-id {vids[0]}"
+            commands.append(line)
+        commands.extend(["quit", "quit"])
+        return commands
+
+    def _gen_ap_binding(self, params: Dict) -> List[str]:
+        """把指定 AP 加入 AP 组（命令在 AC 上执行）。"""
+        ap = self._pick(params, "ap_name", "ap", "name")
+        group = self._pick(params, "ap_group", "group")
+        if not ap or not group:
+            return []
+        return ["system-view", "wlan", f"ap name {self._wlan_value(ap)}",
+                f"ap-group {self._wlan_value(group)}", "quit", "quit"]
+
     def _gen_static_route(self, params: Dict) -> List[str]:
         """生成静态路由命令"""
         dest = self._pick(params, "destination", "dest", "network")
@@ -997,6 +1248,35 @@ class CommandGenerator:
             return f"进入 OSPF 区域 {c[len('area '):].strip()}"
         if low.startswith("network "):
             return f"宣告网段：{c[len('network '):].strip()}"
+        if low.startswith("bgp "):
+            return f"启动 BGP 进程，本地 AS {c[len('bgp '):].strip()}"
+        if low.startswith("peer ") and " as-number " in low:
+            peer, as_no = c[5:].split(" as-number ", 1)
+            return f"配置 BGP 对端 {peer}，AS 号 {as_no}"
+        if low.startswith("rip "):
+            return f"启动 RIP 进程 {c[len('rip '):].strip()}"
+        if low.startswith("isis "):
+            return f"启动 IS-IS 进程 {c[len('isis '):].strip()}"
+        if low.startswith("network-entity "):
+            return f"配置 IS-IS NET：{c[len('network-entity '):].strip()}"
+        if low.startswith("is-level "):
+            return f"配置 IS-IS 级别：{c[len('is-level '):].strip()}"
+        if low.startswith("ssid-profile name "):
+            return f"创建/进入 SSID 模板 {c[len('ssid-profile name '):].strip()}"
+        if low.startswith("ssid "):
+            return f"配置 SSID 名称：{c[len('ssid '):].strip()}"
+        if low.startswith("vap-profile name "):
+            return f"创建/进入 VAP 模板 {c[len('vap-profile name '):].strip()}"
+        if low.startswith("security-profile name "):
+            return f"创建/进入安全模板 {c[len('security-profile name '):].strip()}"
+        if low.startswith("ap-group name "):
+            return f"创建/进入 AP 组 {c[len('ap-group name '):].strip()}"
+        if low.startswith("ap name "):
+            return f"进入 AP {c[len('ap name '):].strip()} 的配置视图"
+        if low.startswith("service-vlan vlan-id "):
+            return f"配置无线业务 VLAN {c[len('service-vlan vlan-id '):].strip()}"
+        if low.startswith("security "):
+            return f"配置 WLAN 安全策略：{c[len('security '):].strip()}"
         if low.startswith("ip route-static "):
             return f"配置静态路由：{c[len('ip route-static '):].strip()}"
         if low.startswith("acl name "):
@@ -1028,6 +1308,14 @@ class CommandGenerator:
             "config_dot1q": "dot1q 子接口配置",
             "config_router_on_a_stick": "单臂路由配置",
             "config_ospf": "OSPF 配置",
+            "config_bgp": "BGP 配置",
+            "config_rip": "RIP 配置",
+            "config_isis": "IS-IS 配置",
+            "config_wlan_ssid": "WLAN SSID 模板配置",
+            "config_vap_profile": "WLAN VAP 模板配置",
+            "config_security_profile": "WLAN 安全模板配置",
+            "config_ap_group": "WLAN AP 组配置",
+            "config_ap_binding": "WLAN AP 加入 AP 组",
             "config_static_route": "静态路由配置",
             "config_vlan": "VLAN 配置",
             "config_acl": "ACL 配置",
@@ -1043,7 +1331,9 @@ class CommandGenerator:
             return 1
         depth = 0
         entry_prefixes = (
-            "interface ", "vlan ", "acl ", "ospf ", "area ", "bgp ",
+            "interface ", "vlan ", "acl ", "ospf ", "ospfv3 ", "area ", "bgp ", "rip ",
+            "isis ", "ssid-profile ", "vap-profile ", "security-profile ",
+            "traffic-profile ", "ap-group ", "ap name ", "vrrp ", "wlan ",
             "ip pool ", "ipv6 pool ", "aaa", "vlanif ",
         )
         for c in all_cmds[:idx]:

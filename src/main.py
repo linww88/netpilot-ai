@@ -965,8 +965,8 @@ with tab4:
             if not all_devs:
                 st.warning("请先添加设备以供 AI 采集诊断数据")
             else:
-                # 按故障描述挑选采集命令：VLAN/Trunk/配置类问题必须带二层证据，
-                # 只采三层命令会把「没看到 VLAN」误判成「VLAN 未配置」。
+                # 按故障域挑选采集命令：VLAN 看二层、路由协议看邻居/进程/错误、
+                # WLAN 看 AC/AP/模板/终端四层，避免把“没看到”误判成“未配置”。
                 collect_cmds = build_collect_commands(fault_desc)
                 with st.spinner(
                     f"正在采集诊断上下文（{len(collect_cmds)} 条命令 × {len(all_devs)} 台设备）..."

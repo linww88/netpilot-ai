@@ -261,13 +261,17 @@
 
    也支持「是非题」式提问，例如：
    > `不考虑S1的vlanif接口的配置情况下请分析S1的vlan配置是否成功`
+   > `R1的BGP邻居一直Active，请分析配置是否成功`
+   > `AC1上SSID已配置但AP离线，终端无法上线`
 2. 点击「🩺 开始 AI 诊断」。系统会：
-   - **按问题类型挑选采集命令**：基础采集 `display vlan`、`display port vlan`、
+   - **按故障域挑选采集命令**：基础采集 `display vlan`、`display port vlan`、
      `display interface brief`、`display ip interface brief`、`display ip routing-table`；
-     命中「配置 / VLAN / Trunk / OSPF / STP / MAC / ARP / VRRP / DHCP」等关键词时，
-     自动追加 `display current-configuration` 等命令；
-   - 先把回显解析成**确定性事实**（哪些 VLAN 已创建、端口链路类型与允许列表、接口状态、
-     配置命令行），再交给 AI 归因，避免 AI 凭上下文猜测；
+     命中「配置 / VLAN / Trunk / OSPF / BGP / RIP / IS-IS / VRRP / IPv6 / WLAN / SSID /
+     VAP / CAPWAP」等关键词时，自动追加 `display current-configuration` 与对应协议/无线命令；
+   - 路由协议会采集邻居/进程/接口/错误或协议路由，WLAN 会采集 AC、AP、CAPWAP、
+     AP 组、SSID/VAP/安全模板、射频与终端状态，不再用单一视角代替完整证据；
+   - 先把回显解析成**确定性事实**（VLAN、端口、接口、协议邻居/FSM 状态、配置视图、
+     AP/终端状态），再交给 AI 归因，避免 AI 凭上下文猜测；
    - 调用 AI 结合采集数据与你的描述进行分析。
 3. 页面展示「🔬 诊断分析报告」：
    - **结论**（配置成功 / 配置失败 / 证据不足）与**置信度**；
@@ -280,6 +284,8 @@
 > 提示：`display ip interface brief` 只显示**配置了 IP 的三层接口**，
 > 未配 IP 的 VLAN 不会出现在其中。判断 VLAN 是否配置成功请看
 > `display vlan` / `display port vlan` / `display current-configuration`。
+> 路由协议不能只看路由表；WLAN 不能只看 SSID 模板——AP 离线、CAPWAP down、
+> 射频 down、无终端关联属于不同层次，必须分别取证。
 
 ---
 
