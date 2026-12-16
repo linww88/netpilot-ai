@@ -190,25 +190,30 @@ streamlit run src/main.py
 
 ### 第六步：网络故障分析（标签页 4「🔍 故障分析排错」）
 
-1. 详细描述故障现象或疑问（设备名、方向、是否 ping 通、接口状态；也支持「S1 的 VLAN 是否配置成功」这类是非题）。
+1. 详细描述故障现象或疑问（设备名、方向、是否 ping 通、接口状态）。也支持两类非故障问法：
+   - 是非题：「S1 的 VLAN 是否配置成功」；
+   - 信息查询：「AC 的名字以及基本配置分析一下」「查看AC1的SSID配置」——只回答设备名称/基本配置，
+     不会输出「配置失败/运行异常」等故障结论（结论为「信息查询（非故障判断）」，风险等级「未评估」）。
 2. 点击「🩺 开始 AI 诊断」。系统会**按故障域自动挑选采集命令**：
    基础采集 `display vlan` / `display port vlan` / `display interface brief` /
    `display ip interface brief` / `display ip routing-table`；涉及配置、VLAN、Trunk、
-   OSPF、BGP、RIP、IS-IS、VRRP、IPv6、WLAN、SSID、VAP、CAPWAP 等关键词时，
-   自动追加 `display current-configuration` 与对应协议/无线分层命令。
-3. 查看诊断报告：**结论**（配置成功/失败/证据不足）、置信度、风险等级、逐条证据、
-   证据缺口、修复建议与复核命令。
+   OSPF、BGP、RIP、IS-IS、VRRP、IPv6、WLAN、SSID、VAP、CAPWAP 等关键词，或直接提到
+   AC/AP 设备（如「ac的名字」）时，自动追加 `display current-configuration`、`display version`
+   与对应协议/无线分层命令。
+3. 查看诊断报告：**结论**（信息查询 / 配置成功 / 配置失败 / 配置已写入但运行异常 / 证据不足）、
+   置信度、风险等级、逐条证据、证据缺口、修复建议与复核命令。
 4. 展开「🧾 查看本次采集的证据原文」，可核对 AI 结论是否与真实回显一致。
 
 > 采集边界：VLAN 看 `display vlan` / `display port vlan`，不能只看三层接口；
 > 路由协议看邻居/进程/接口/错误，不能只看路由表；WLAN 看 AC/AP/CAPWAP/模板/终端多层，
 > SSID 模板存在不代表 AP 已上线，AP 离线也不能反证模板不存在。
+> 信息查询不是故障诊断，「运行异常」必须有与问题相关的运行态证据，空闲口 down 不算。
 
 ## 运行测试
 
 项目内置离线测试套件，**不依赖真实设备与网络**。测试分两套风格：
 
-**① pytest 风格**（用 `pytest` 收集，共 86 个用例）：
+**① pytest 风格**（用 `pytest` 收集，共 90 个用例）：
 
 ```bash
 pytest tests/                            # 一次性运行全部 pytest 用例
@@ -230,13 +235,13 @@ python tests/test_device_manager.py     # 连接/会话/配置下发/移除全�
 python tests/test_topology.py           # 拓扑构建（10 项）
 python tests/test_deepseek_mock.py      # LLM 链路 mock（14 项）
 python tests/test_deepseek.py           # LLM 契约与命令解析（14 项，默认走 mock，不消耗额度）
-python tests/test_fault_diagnosis.py    # 故障诊断证据链（106 项）
+python tests/test_fault_diagnosis.py    # 故障诊断证据链（127 项）
 python tests/test_vrp_commands.py       # VRP 命令（51 项）
 python tests/test_rule_parser.py        # 规则解析（44 项）
 python tests/test_protocol_wlan_commands.py # 路由协议/WLAN 配置与查询（59 项）
 ```
 
-> 说明：`pytest tests/` 收集 86 个用例；脚本风格的各文件用 `python tests/xxx.py` 单独运行并输出
+> 说明：`pytest tests/` 收集 90 个用例；脚本风格的各文件用 `python tests/xxx.py` 单独运行并输出
 >
 > `通过/总数`。`test_vrp_commands.py`、`test_rule_parser.py`、`test_fault_diagnosis.py`
 >

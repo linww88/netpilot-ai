@@ -952,7 +952,7 @@ with tab3:
 
 with tab4: 
     st.header("🔍 网络故障分析排错") 
-    st.info("AI 专家将协助您分析连通性问题并给出修复建议。")
+    st.info("AI 专家将协助您分析连通性问题并给出修复建议；也支持「AC的名字以及基本配置分析一下」这类信息查询。")
     fault_desc = st.text_area("⚠️ 故障现象描述 (例如: 'R1 无法 ping 通 R2，但是 R1 接口状态是 UP')", height=100) 
     
     if st.button("🩺 开始 AI 诊断", type="primary"): 
@@ -1006,10 +1006,12 @@ with tab4:
         res = st.session_state['diag_result']
         st.subheader("🔬 诊断分析报告")
 
-        # 结论（是非题先给结论，避免"未发现"被当成判断）
+        # 结论（按问题类型着色：信息查询 / 未发现异常 用 info，避免误显示为告警）
         conclusion = (res.get('conclusion') or '').strip()
         if conclusion:
-            if '失败' in conclusion:
+            if '信息查询' in conclusion or '未发现异常' in conclusion or '运行正常' in conclusion:
+                st.info(f"**结论**：{conclusion}")
+            elif '失败' in conclusion:
                 st.error(f"**结论**：{conclusion}")
             elif '成功' in conclusion:
                 st.success(f"**结论**：{conclusion}")

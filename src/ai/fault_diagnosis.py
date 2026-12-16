@@ -42,7 +42,8 @@ COMMAND_PURPOSE: Dict[str, str] = {
     "display interface brief": "物理证据：各接口物理/协议状态（含管理口、空闲口）",
     "display ip interface brief": "三层证据：**仅列出配置了 IP 的三层接口**；未配 IP 的 VLAN/端口不会出现在这里",
     "display ip routing-table": "三层证据：路由表内容",
-    "display current-configuration": "配置证据：设备当前完整配置（含 vlan batch、port link-type、ip address 等命令行）",
+    "display current-configuration": "配置证据：设备当前完整配置（含 sysname、vlan batch、port link-type、ip address、wlan 视图等命令行）",
+    "display version": "设备信息：设备型号、VRP 软件版本与运行时间（用于回答设备名称/型号/版本类问题）",
     # 路由协议：路由表只能证明“有没有路由”，不能证明“协议进程/邻居/网段宣告是否正常”
     "display ospf brief": "协议证据：OSPF 进程、Router ID、区域与邻居概览",
     "display ospf peer brief": "协议证据：OSPF 邻居状态（Full/Init/ExStart/2-Way 等）",
@@ -129,18 +130,27 @@ PROTOCOL_COMMAND_GROUPS: List[Tuple[Tuple[str, ...], List[str]]] = [
 ]
 
 #: WLAN 关键词里单独使用 AP/AC 时容易误命中英文单词，因此仅在强上下文下追加。
+#: 单独的 AC/AP（如「ac的名字」「AC1的基本配置」「AP状态」）也要识别为无线设备，
+#: 但用字母边界排除 mac / acl / access / capwap 等误命中。
 _WLAN_STRONG_RE = re.compile(
-    r"(?:无线|wlan|wifi|wi-fi|ssid|vap|capwap|射频|瘦ap|fatap|终端上线|ap(?:上线|离线|状态|组))",
+    r"(?:无线|wlan|wifi|wi-fi|ssid|vap|capwap|射频|瘦ap|fatap|终端上线|ap(?:上线|离线|状态|组)"
+    r"|(?<![A-Za-z])(?:ac|ap)(?![A-Za-z]))",
     re.I,
 )
 
 CONDITIONAL_COMMANDS: List[Tuple[str, Tuple[str, ...]]] = [
     (
+        "display version",
+        ("版本", "型号", "基本信息", "基本配置", "设备名", "设备名称", "名字", "名称",
+         "sysname", "主机名", "什么设备", "哪款"),
+    ),
+    (
         "display current-configuration",
         ("配置", "未生效", "不生效", "是否成功", "是否生效", "vlan", "trunk", "access",
          "hybrid", "单臂", "dot1q", "子接口", "acl", "策略", "路由", "ospf", "bgp",
          "rip", "isis", "vrrp", "wlan", "wifi", "wi-fi", "ssid", "vap", "capwap",
-         "无线", "终端上线", "静态路由", "默认路由", "邻居"),
+         "无线", "终端上线", "静态路由", "默认路由", "邻居", "基本", "名字", "名称",
+         "sysname", "主机名"),
     ),
     ("display stp brief", ("stp", "生成树", "环路", "震荡")),
     ("display mac-address", ("mac", "mac地址", "地址表")),
@@ -186,6 +196,99 @@ def build_collect_commands(fault_description: str) -> List[str]:
     return commands
 
 
+# ---------------------------------------------------------------------------
+# 问题类型判定（避免把「信息查询」硬套成故障结论）
+# ---------------------------------------------------------------------------
+
+QUESTION_FAULT = "fault"
+QUESTION_CONFIG_CHECK = "config_check"
+QUESTION_INFO = "info_query"
+
+INFO_CONCLUSION = "信息查询（非故障判断）"
+INFO_RISK = "未评估"
+
+#: 「配置是否成功 / 是否生效」类是非题
+_CONFIG_CHECK_HINTS = (
+    "是否成功", "是否生效", "是否配置", "配置成功吗", "配置成功么", "配置对吗",
+    "配置对不对", "配置是否正确", "有没有配置", "有没配置", "是否完成",
+    "是否已配置", "是否已经配置", "配置是否", "是否正常", "是否可用",
+    "是否生效", "有没有生效", "是否ok", "是否 ok",
+)
+
+#: 明确的故障症状词。避免用单字（如「断」「错」「不能」）以防误伤
+#: 「判断」「能不能帮我看看」这类正常问法。
+_FAULT_HINTS = (
+    "故障", "不通", "无法", "失败", "异常", "断开", "断连", "断网", "掉线", "离线",
+    "超时", "丢包", "起不来", "未建立", "建立不起来", "不生效", "未生效", "不成功",
+    "排错", "排查", "报错", "环路", "震荡", "冲突", "闪断", "原因", "为什么",
+    "怎么回事", "卡住", "down", "idle", "active", "offline", "init", "exstart",
+    "no route", "不是 established", "看不到路由", "学不到路由",
+)
+
+#: 信息查询 / 配置说明类问法
+_INFO_HINTS = (
+    "分析一下", "分析下", "介绍", "查看", "看一下", "看看", "是什么", "名字", "名称",
+    "有哪些", "哪些", "多少", "列出", "告诉我", "解读", "说明", "基本配置", "基本信息",
+    "配置情况", "配置内容", "配置是什么", "帮我了解", "简单介绍", "概况", "清单",
+)
+
+
+def classify_question(text: str) -> str:
+    """判定用户问题属于：故障排查 / 配置是否成功 / 信息查询。
+
+    背景：用户输入「ac的名字以及基本配置分析一下」时，这只是一个信息查询，
+    没有任何故障症状；旧逻辑却强迫模型在「配置成功/配置失败/配置已写入但运行异常」
+    里选一个，于是把空闲口 down 当成「运行异常」。
+    """
+    low = (text or "").lower().strip()
+    if not low:
+        return QUESTION_FAULT
+    if any(h in low for h in _CONFIG_CHECK_HINTS):
+        return QUESTION_CONFIG_CHECK
+    if any(h in low for h in _FAULT_HINTS):
+        return QUESTION_FAULT
+    if any(h in low for h in _INFO_HINTS):
+        return QUESTION_INFO
+    return QUESTION_FAULT
+
+
+def build_question_guidance(question_type: str) -> str:
+    """按问题类型生成「结论口径」指引，注入提示词。"""
+    if question_type == QUESTION_INFO:
+        return (
+            "【问题类型：信息查询 / 配置说明（不是故障诊断）】\n"
+            "用户只是想了解设备名称、型号、基本配置或当前状态，并没有报告任何故障。必须遵守：\n"
+            f"- conclusion 固定写「{INFO_CONCLUSION}」，**不要**写「配置成功 / 配置失败 / "
+            "配置已写入但运行异常」这类故障判定；\n"
+            f"- risk_level 固定写「{INFO_RISK}」；\n"
+            "- analysis 先直接回答用户所问的内容（例如「设备名称是 AC1」并列出型号、管理地址、"
+            "VLAN/接口/WLAN 等基本配置要点），再补充说明；\n"
+            "- 空闲/未接线端口 down、路由表为空、未采集到某个维度都**不是异常**，"
+            "不得据此写「运行异常」；\n"
+            "- 如发现值得注意的缺失或建议，写进 suggestions 作为优化建议，不要升级为故障结论。"
+        )
+    if question_type == QUESTION_CONFIG_CHECK:
+        return (
+            "【问题类型：配置是否成功（是非题）】\n"
+            "必须给出明确判定，conclusion 只能是「配置成功 / 配置失败 / 配置已写入但运行异常 / "
+            "证据不足无法判断」之一：\n"
+            "- 被问到的配置维度在证据中成立 → 配置成功；\n"
+            "- 只有明确否定证据（如 current-configuration 无对应命令、display vlan 的完整 VLAN 表"
+            "里没有该 VLAN）才可判「配置失败」；\n"
+            "- 配置已写入但协议邻居/AP/终端等运行态证据显示异常时，才写「配置已写入但运行异常」；\n"
+            "- 证据不足 → 证据不足无法判断。不得因某命令未采集或空闲口 down 判失败。\n"
+            "- 与所问配置无关的维度（例如用户说「不考虑 Vlanif」）不得写入结论。"
+        )
+    return (
+        "【问题类型：故障排查】\n"
+        "conclusion 只能是「存在故障 / 配置已写入但运行异常 / 运行正常未发现异常 / 证据不足无法判断」之一：\n"
+        "- 「配置已写入但运行异常」必须有**与用户问题相关的运行态证据**（协议邻居未建立、AP 离线、"
+        "接口协议 down 导致业务不通等），并指出异常点；\n"
+        "- 空闲/未接线端口 down、管理口 down、路由表为空、某个维度未采集，都不能单独推出「运行异常」；\n"
+        "- 配置缺失或错误导致故障时写「配置失败」或「存在故障」，并在 suggestions 给出修复步骤。"
+    )
+
+
 def build_collect_manifest(commands: List[str], device_outputs: Optional[Dict[str, Any]] = None) -> str:
     """生成「本次采集了什么 / 各自能证明什么 / 哪里看不到」的说明块。"""
     lines: List[str] = []
@@ -195,7 +298,10 @@ def build_collect_manifest(commands: List[str], device_outputs: Optional[Dict[st
     lines.append("采集边界（务必遵守）：")
     lines.append("- `display ip interface brief` 只显示已配置 IP 的三层接口；"
                  "未配 IP 的 VLAN 与二层端口不会出现在其中，"
-                 "**不能**用它推断「VLAN 不存在」或「VLAN 未配置」。")
+                 "**不能**用它推断「VLAN 不存在」或「VLAN 未配置」。"
+                 "反过来，某个接口（如 Vlanif10）没出现在该清单里，也**不能**推断它 down/"
+                 "不存在；接口物理与协议状态必须看 `display interface brief` 或 "
+                 "`display interface <接口名>`。")
     lines.append("- VLAN 是否存在看 `display vlan`；端口属于哪个 VLAN、是否 Trunk 看 "
                  "`display port vlan`；配置是否真的写入看 `display current-configuration`。")
     lines.append("- 路由表只有条目，不代表路由协议健康；OSPF/BGP/RIP/IS-IS 必须同时看"
@@ -467,6 +573,20 @@ def parse_wlan_runtime(text: Optional[str]) -> Dict[str, Any]:
     return result
 
 
+def parse_version_facts(text: Optional[str]) -> List[str]:
+    """从 `display version` 提取设备型号与 VRP 版本（信息查询类问题常用）。"""
+    facts: List[str] = []
+    if not text:
+        return facts
+    m = re.search(r"VRP\s*\(R\)\s*software,\s*Version\s+([^\s]+)", text, re.I)
+    if m:
+        facts.append(f"VRP 软件版本：{m.group(1)}")
+    m = re.search(r"^\s*Huawei\s+(\S+)\s+uptime", text, re.I | re.M)
+    if m:
+        facts.append(f"设备型号/产品：{m.group(1)}")
+    return facts
+
+
 def parse_config_protocol_wlan_facts(text: Optional[str]) -> List[str]:
     """从当前配置提取协议与 WLAN 配置证据（只陈述实际存在的命令行）。"""
     sections = parse_config_sections(text)
@@ -549,6 +669,14 @@ def _wlan_runtime_facts(res: Dict[str, Optional[str]]) -> List[str]:
                                "display radio", "display ssid", "display vap-profile",
                                "display security-profile", "display traffic-profile",
                                "display ap-group", "display wlan")):
+            continue
+        if low.startswith("display wlan ac"):
+            ac_info = [m.group(0).strip() for m in re.finditer(
+                r"(?:AC\s*name|AC\s*ID)\s*[:：]\s*\S+", out, re.I)]
+            if ac_info:
+                facts.append(f"`{cmd}`：" + "；".join(ac_info[:6]))
+            else:
+                facts.append(f"`{cmd}` 原始摘要：{_collapse(out, 320)}")
             continue
         parsed = parse_wlan_runtime(out)
         details: List[str] = []
@@ -671,6 +799,9 @@ def summarize_device(
         facts.append("`display ip interface brief`（只含已配 IP 的三层接口）：" + _clip(entries))
     elif ip_out:
         facts.append("`display ip interface brief` 回显未解析到接口行，原始片段：" + _collapse(ip_out, 200))
+    if ip_out:
+        facts.append("注意：`display ip interface brief` 只列出已配置 IP 的三层接口，"
+                     "未列出的接口不能推断为 down 或不存在；接口状态以 `display interface brief` 为准。")
 
     # ---- 路由协议运行态：路由表/接口 UP 不能替代邻居与协议状态 ----
     facts.extend(_protocol_runtime_facts(res))
@@ -680,6 +811,9 @@ def summarize_device(
 
     # ---- 配置证据（唯一能直接证明「配置是否写入」）----
     if conf_out:
+        sysname = re.search(r"^\s*sysname\s+(\S+)", conf_out, re.M)
+        if sysname:
+            facts.append(f"`display current-configuration` 中的设备名称（sysname）：{sysname.group(1)}")
         lines: List[str] = []
         batch = parse_config_vlan_batch(conf_out)
         if batch:
@@ -714,6 +848,13 @@ def summarize_device(
             facts.append("`display current-configuration` 中的路由协议/WLAN 配置：" + "；".join(protocol_wlan))
         elif any(k in " ".join(res.keys()).lower() for k in ("ospf", "bgp", "rip", "isis", "wlan", "ssid", "vap")):
             facts.append("`display current-configuration` 中未解析到路由协议/WLAN 配置命令行")
+
+    # ---- 设备版本信息（名称/型号/版本类信息查询的补充证据）----
+    version_out = res.get("display version")
+    if version_out:
+        vfacts = parse_version_facts(version_out)
+        if vfacts:
+            facts.append("`display version` 解析：" + "；".join(vfacts))
 
     # ---- 证据缺口：没执行 / 执行了但空回显，一律记为「未采集到」 ----
     for cmd in expected:
@@ -789,17 +930,19 @@ class FaultDiagnosis:
         其余异常（如网络/接口错误）仍返回结构化错误信息，保证界面不崩。
         """
         commands = collect_commands or build_collect_commands(fault_description)
+        question_type = classify_question(fault_description)
         prompt_template = load_prompt("fault_diagnosis.txt")
         prompt = prompt_template.format(
             fault_description=fault_description,
             device_outputs=_dump_outputs(device_outputs),
             collect_manifest=build_collect_manifest(commands, device_outputs),
             evidence_facts=summarize_evidence(device_outputs, commands),
+            question_guidance=build_question_guidance(question_type),
         )
 
         try:
             response = self.llm.invoke(prompt)
-            result = self._normalize_result(self._extract_json(response))
+            result = self._normalize_result(self._extract_json(response), question_type)
             logger.info(f"Diagnosis result: {result}")
             return result
         except LLMUnavailableError:
@@ -849,7 +992,7 @@ class FaultDiagnosis:
             return [x for x in out if x]
         return [str(value)]
 
-    def _normalize_result(self, data: Any) -> Dict[str, Any]:
+    def _normalize_result(self, data: Any, question_type: str = QUESTION_FAULT) -> Dict[str, Any]:
         """统一结果字段，兼容新旧提示词/模型输出的差异。"""
         result: Dict[str, Any] = dict(data) if isinstance(data, dict) else {}
         analysis = result.get("analysis") or result.get("分析") or ""
@@ -858,13 +1001,20 @@ class FaultDiagnosis:
         result["analysis"] = str(analysis).strip() or "模型未返回分析内容"
 
         conclusion = result.get("conclusion") or ""
-        result["conclusion"] = str(conclusion).strip()
+        conclusion = str(conclusion).strip()
 
         confidence = str(result.get("confidence") or "").strip()
         result["confidence"] = confidence if confidence in ("高", "中", "低") else (confidence or "未标注")
 
         risk = str(result.get("risk_level") or "").strip()
         result["risk_level"] = risk or "未标注"
+
+        # 信息查询类问题：确定性地纠正「把名称/基本配置介绍写成运行异常」的跑偏结论。
+        result["question_type"] = question_type
+        if question_type == QUESTION_INFO:
+            conclusion = INFO_CONCLUSION
+            result["risk_level"] = INFO_RISK
+        result["conclusion"] = conclusion
 
         result["evidence"] = self._as_list(result.get("evidence"))
         result["evidence_gaps"] = self._as_list(result.get("evidence_gaps"))

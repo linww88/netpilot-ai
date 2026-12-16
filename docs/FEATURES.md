@@ -69,11 +69,14 @@
   - 未知操作回退按动作类型给出语义化说明。
 
 - **故障诊断与修复建议**
-  - 输入故障现象或疑问（例如"R1 无法 ping 通 R2，但是接口状态是 UP"、"S1 的 VLAN 配置是否成功"）。
+  - 输入故障现象或疑问（例如"R1 无法 ping 通 R2，但是接口状态是 UP"、"S1 的 VLAN 配置是否成功"）；
+    也支持「AC 的名字以及基本配置分析一下」这类**信息查询**，结论固定为
+    「信息查询（非故障判断）」、风险「未评估」，不会把空闲口 down/路由表为空判成「运行异常」。
   - **按故障域自动选取采集命令**：基础采集 `display vlan` / `display port vlan` /
     `display interface brief` / `display ip interface brief` / `display ip routing-table`；
     命中配置、VLAN、Trunk、OSPF、BGP、RIP、IS-IS、VRRP、IPv6、WLAN、SSID、VAP、CAPWAP 等
-    关键词时追加 `display current-configuration` 与对应协议/无线命令。
+    关键词，或提到 AC/AP 设备名（如「ac的名字」）时追加 `display current-configuration`、
+    `display version` 与对应协议/无线命令。
   - **路由协议视角**：OSPF/OSPFv3 的 brief/peer/interface/error，BGP 的 peer/IPv4 peer/
     routing-table，RIP/IS-IS 进程与邻居/路由，VRRP 主备状态；路由表不再代替协议证据。
   - **WLAN 四层视角**：AC 全局 → AP/CAPWAP 在线 → AP 组与 VAP/SSID/安全模板 → 射频与终端关联，
@@ -81,8 +84,8 @@
   - **确定性事实解析**：程序先把回显解析成事实（VLAN、端口、接口、协议邻居/FSM 状态、
     配置视图、AP/终端状态），AI 只基于事实归因；未采集、空回显、命令不支持均记为
     「证据缺口」，不会当成「未配置」。
-  - AI 输出**结论**（配置成功 / 配置失败 / 证据不足）、置信度、风险等级、逐条证据、
-    证据缺口、修复步骤与复核命令；页面可展开查看采集到的证据原文。
+  - AI 输出**结论**（信息查询 / 配置成功 / 配置失败 / 配置已写入但运行异常 / 证据不足）、
+    置信度、风险等级、逐条证据、证据缺口、修复步骤与复核命令；页面可展开查看采集到的证据原文。
 
 - **多 Provider 支持**
   统一封装 `deepseek`（默认）、`openai`、`openai_compatible`（自定义 `base_url`）、`local`（Ollama）。

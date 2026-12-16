@@ -25,7 +25,14 @@ os.chdir(project_root)
 
 from src.ai.fault_diagnosis import (
     FaultDiagnosis,
+    INFO_CONCLUSION,
+    INFO_RISK,
+    QUESTION_CONFIG_CHECK,
+    QUESTION_FAULT,
+    QUESTION_INFO,
     build_collect_commands,
+    build_question_guidance,
+    classify_question,
     build_collect_manifest,
     parse_config_blocks,
     parse_config_protocol_wlan_facts,
@@ -33,6 +40,7 @@ from src.ai.fault_diagnosis import (
     parse_config_vlan_batch,
     parse_bgp_peers,
     parse_ospf_peers,
+    parse_version_facts,
     parse_wlan_runtime,
     parse_interface_brief,
     parse_ip_interface_brief,
@@ -439,6 +447,86 @@ def test_manifest_declares_blind_spot():
           "VLAN 是否存在看" in manifest, manifest[-260:])
     check("空回显命令在清单中标注",
           "display vlan" in manifest and "不得当作「未配置」" in manifest, manifest[-200:])
+    check("说明 ip interface brief 未列出不能推断 down",
+          "没出现在该清单里" in manifest and "推断它 down/不存在" in manifest, manifest[-520:])
+
+
+# --------------------------------------------------------------------------
+# 3.5 问题类型判定（信息查询不能被硬套成「配置已写入但运行异常」）
+# --------------------------------------------------------------------------
+def test_question_type_classification():
+    check("AC 名字与基本配置是信息查询",
+          classify_question("ac的名字以及基本配置分析一下") == QUESTION_INFO,
+          classify_question("ac的名字以及基本配置分析一下"))
+    check("「是否成功」是配置判定",
+          classify_question(USER_QUESTION) == QUESTION_CONFIG_CHECK,
+          classify_question(USER_QUESTION))
+    check("ping 不通是故障排查",
+          classify_question("R1 无法 ping 通 R2，但是 R1 接口状态是 UP") == QUESTION_FAULT,
+          classify_question("R1 无法 ping 通 R2，但是 R1 接口状态是 UP"))
+    check("BGP Active 是故障排查",
+          classify_question("R1的BGP邻居一直Active，无法建立") == QUESTION_FAULT,
+          classify_question("R1的BGP邻居一直Active，无法建立"))
+    check("「能不能帮我看看」不被误判为故障",
+          classify_question("能不能帮我看看S1的基本配置") == QUESTION_INFO,
+          classify_question("能不能帮我看看S1的基本配置"))
+
+    info_guide = build_question_guidance(QUESTION_INFO)
+    check("信息查询指引固定信息查询结论", INFO_CONCLUSION in info_guide and INFO_RISK in info_guide,
+          info_guide)
+    check("信息查询指引禁止运行异常结论", "运行异常" in info_guide and "不要" in info_guide, info_guide)
+
+
+def test_ac_query_collects_wlan_views():
+    cmds = build_collect_commands("ac的名字以及基本配置分析一下")
+    check("裸 AC 触发 WLAN 分层采集",
+          all(c in cmds for c in ("display wlan ac", "display ap all", "display ssid all",
+                                  "display vap-profile all", "display station all")), str(cmds))
+    check("名字/基本配置采集当前配置与版本",
+          "display current-configuration" in cmds and "display version" in cmds, str(cmds))
+    harmless = build_collect_commands("查看S1的MAC地址表和ACL策略")
+    check("mac/acl/access 不被误判为 AC",
+          not any(c in harmless for c in ("display ap all", "display ssid all")), str(harmless))
+
+
+def test_ac_info_query_guard():
+    """即使模型跑偏输出「配置已写入但运行异常」，程序也应按问题类型纠正。"""
+    llm = CapturingLLM(json.dumps({
+        "analysis": "AC1 的名称为 AC1，空闲口 down。",
+        "conclusion": "配置已写入但运行异常",
+        "confidence": "中",
+        "risk_level": "中",
+        "evidence": ["display current-configuration：sysname AC1"],
+        "evidence_gaps": [],
+        "suggestions": [],
+        "auto_fix_commands": [],
+        "verify_commands": [],
+    }, ensure_ascii=False))
+    res = FaultDiagnosis(llm).diagnose("ac的名字以及基本配置分析一下",
+                                       {"AC1": {"display current-configuration": S1_CONFIG}},
+                                       collect_commands=["display current-configuration"])
+    prompt = llm.prompts[0]
+    check("提示词注入信息查询指引", "问题类型：信息查询 / 配置说明" in prompt, prompt[:400])
+    check("信息查询结论被程序纠正", res.get("conclusion") == INFO_CONCLUSION, str(res.get("conclusion")))
+    check("信息查询风险等级为未评估", res.get("risk_level") == INFO_RISK, str(res.get("risk_level")))
+    check("结果标记 question_type", res.get("question_type") == QUESTION_INFO, str(res.get("question_type")))
+
+
+def test_sysname_and_version_facts():
+    cfg = "#\nsysname AC1\n#\ninterface Vlanif10\n ip address 192.168.10.254 255.255.255.0\n#\nreturn\n"
+    ver = ("Huawei Versatile Routing Platform Software\n"
+           "VRP (R) software, Version 5.170 (AC6005 V200R005C10SPC607)\n"
+           "Huawei AC6005 uptime is 0 day(s), 0 hour(s), 15 minute(s), 4 second(s).\n")
+    facts, _ = summarize_device("AC1", {
+        "display current-configuration": cfg,
+        "display version": ver,
+    }, expected=["display current-configuration", "display version"])
+    text = "\n".join(facts)
+    check("事实含 sysname 设备名称", "设备名称（sysname）：AC1" in text, text[:400])
+    check("事实含 VRP 版本与设备型号",
+          "5.170" in text and "AC6005" in text, text[:400])
+    check("版本解析器单独可用",
+          any("VRP 软件版本" in f for f in parse_version_facts(ver)), str(parse_version_facts(ver)))
 
 
 # --------------------------------------------------------------------------
@@ -455,9 +543,14 @@ def test_prompt_contracts():
     check("提示词要求是非题先给结论", "结论" in tpl)
     check("提示词包含路由协议分层规则", "BGP" in tpl and "OSPFv3" in tpl and "路由表只说明" in tpl)
     check("提示词包含 WLAN 分层规则", "SSID/VAP 模板存在不代表 AP 已上线" in tpl)
+    check("提示词含问题类型指引占位符", "{question_guidance}" in tpl)
+    check("提示词禁止把信息查询写成故障结论", "信息查询" in tpl and "不要输出任何故障结论" in tpl)
+    check("提示词声明 ip interface brief 未列出不能推断 down",
+          "没有出现在 `display ip interface brief` 里" in tpl and "不能推断它 down" in tpl)
     # 花括号必须转义，否则 .format 会抛 KeyError
     try:
-        tpl.format(fault_description="x", collect_manifest="y", evidence_facts="z", device_outputs="{}")
+        tpl.format(fault_description="x", collect_manifest="y", evidence_facts="z",
+                   device_outputs="{}", question_guidance="g")
         ok = True
     except Exception as e:  # noqa: BLE001
         ok = False
@@ -540,6 +633,10 @@ def main():
         test_unsupported_command_not_counted_as_absent,
         test_summarize_evidence_multi_device,
         test_manifest_declares_blind_spot,
+        test_question_type_classification,
+        test_ac_query_collects_wlan_views,
+        test_ac_info_query_guard,
+        test_sysname_and_version_facts,
         test_prompt_contracts,
         test_diagnose_passes_facts_to_llm,
         test_diagnose_legacy_output_shape,

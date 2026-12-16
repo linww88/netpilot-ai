@@ -997,14 +997,67 @@ quit
 ### 验证
 
 - 新增 `tests/test_protocol_wlan_commands.py` 59 项；
-- `tests/test_fault_diagnosis.py` 扩充至 106 项；
+- `tests/test_fault_diagnosis.py` 扩充至 127 项；
 - `pytest tests/` 86 passed；
 - 真实 DeepSeek 场景验证：BGP Established / Active、WLAN AP offline / online，
   结论按“配置存在性 / 邻居状态 / AP 在线 / 终端关联”分层给出。
 
 ---
 
-## 19. 文档更新
+## 19. 修复：信息查询被误判为「配置已写入但运行异常」
+
+### 现象
+
+在「🔍 故障分析排错」输入「ac的名字以及基本配置分析一下」，结论为
+「配置已写入但运行异常」，而用户只是询问 AC 的名称与基本配置，并没有报告任何故障。
+
+### 根因
+
+1. **问题类型缺失**：故障诊断把所有输入都当成故障排查，强迫模型在
+   「配置成功 / 配置失败 / 配置已写入但运行异常 / 证据不足」里选一个；
+   信息查询没有对应的结论口径，模型只能把空闲口 down、路由表为空当成「运行异常」。
+2. **AC/AP 未触发 WLAN 视角**：`ac的名字` 不含「无线/WLAN/SSID」等关键词，
+   采集命令只有 6 条基础命令 + current-configuration，没有 `display wlan ac`、`display ap all`、
+   模板层命令，也没有 `display version`。
+3. **缺少设备名称事实**：`sysname` 未被解析成确定性事实，模型只能从原始配置里找。
+4. **接口状态推断越界**：模型把「Vlanif10/100 没出现在 `display ip interface brief`」
+   推断为「未 up/down」，而该命令只列出已配 IP 的三层接口，不能反推 down。
+5. **UI 结论着色**：信息查询结论会落入 warning 分支。
+
+### 修复内容
+
+- **问题类型判定**（`classify_question()`）：区分 `fault`（故障排查）、
+  `config_check`（配置是否成功）、`info_query`（信息查询/配置说明），
+  由 `build_question_guidance()` 生成对应的结论口径注入提示词。
+  - 信息查询：conclusion 固定「信息查询（非故障判断）」、risk_level「未评估」；
+  - 配置判定：允许「配置成功 / 配置失败 / 配置已写入但运行异常 / 证据不足无法判断」；
+  - 故障排查：「配置已写入但运行异常」必须有与问题相关的运行态证据。
+- **程序侧强制纠正**：`_normalize_result()` 对信息查询强制结论与风险等级，
+  即使模型跑偏也不会把「名称/基本配置介绍」显示成运行异常；结果新增 `question_type`。
+- **AC/AP 采集视角**：`_WLAN_STRONG_RE` 增加字母边界匹配的单独 `AC`/`AP`
+  （排除 mac / acl / access / capwap 等误命中），`ac的名字` 现在会采集
+  `display wlan ac / ap all / ssid / vap-profile / security-profile / station …`；
+  「名字 / 名称 / 基本配置 / 型号 / 版本」触发 `display version` 与 `display current-configuration`。
+- **确定性事实补齐**：解析 `sysname` 为设备名称事实；解析 `display version` 的
+  设备型号与 VRP 版本；解析 `display wlan ac` 的 AC name / AC ID；
+  当采集了 `display ip interface brief` 时显式提示「未列出的接口不能推断 down」。
+- **提示词加固**：新增问题类型指引占位符 `{question_guidance}`；明确
+  `display ip interface brief` 未列出 ≠ down；明确空闲口 down、路由表为空、
+  某维度未采集不能构成「运行异常」；补充信息查询示例。
+- **UI**：输入框提示与页头说明支持信息查询；结论为「信息查询 / 运行正常 / 未发现异常」时用 info 样式。
+
+### 验证
+
+- `tests/test_fault_diagnosis.py` 扩充至 127 项（新增问题类型判定、AC 采集视角、
+  信息查询防跑偏、sysname/version 解析等 21 项断言）；
+- `pytest tests/` 90 passed；12 个脚本套件全部通过；
+- 真实 DeepSeek：输入「ac的名字以及基本配置分析一下」→ 结论「信息查询（非故障判断）」、
+  风险「未评估」，正确给出 sysname=AC1、AC6005、VRP 5.170 与 VLAN/接口/WLAN 基本配置，
+  不再出现「运行异常」；VLAN 是否成功、BGP Active、WLAN AP 离线等原场景回归结论不变。
+
+---
+
+## 20. 文档更新
 
 | 文件 | 更新内容 |
 | --- | --- |
@@ -1018,7 +1071,7 @@ quit
 
 ---
 
-## 20. 测试与验证汇总
+## 21. 测试与验证汇总
 
 ### 离线测试套件（不依赖真实设备与网络）
 
@@ -1034,9 +1087,9 @@ quit
 | `tests/test_app_startup.py` | 9 | set_page_config 顺序、**禁止 expander 嵌套**（AST 静态检查 + Streamlit AppTest 运行时检查） |
 | `tests/test_vrp_commands.py` | 51 | Trunk / Access / Hybrid / SVI / OSPF / 静态路由的命令正确性，**单臂路由 dot1q 子接口**（含 ARP 兜底），接口名与 VLAN 写法归一化 |
 | `tests/test_rule_parser.py` | 44 | 本地规则解析（无 AI 兜底）：设备抽取、接口/VLAN/IP/OSPF/路由、**单臂路由子接口**识别 |
-| `tests/test_fault_diagnosis.py` | 106 | **故障诊断证据链**：采集命令按问题类型选取、`display vlan`/`display port vlan`/接口/配置块解析、事实生成、证据缺口标注、提示词契约、端到端 Mock、旧结构兼容、非 JSON 降级 |
+| `tests/test_fault_diagnosis.py` | 127 | **故障诊断证据链**：采集命令按问题类型选取、`display vlan`/`display port vlan`/接口/配置块解析、事实生成、证据缺口标注、提示词契约、端到端 Mock、旧结构兼容、非 JSON 降级 |
 | `tests/test_protocol_wlan_commands.py` | 59 | BGP/RIP/IS-IS/WLAN 命令模板、协议/WLAN 专用查询、AP 绑定目标、提示词语法契约 |
-| **合计** | **406** | **全部通过**（pytest 收集到 86 个测试函数，其余为脚本风格断言） |
+| **合计** | **427** | **全部通过**（pytest 收集到 90 个测试函数，其余为脚本风格断言） |
 
 ### 真实环境验证
 
@@ -1053,11 +1106,12 @@ quit
 | set_page_config 顺序 | 8/8 离线测试通过；AppTest 实际运行无异常，标题正常渲染 |
 | 移除所有设备 | 17/17 离线测试通过；AppTest 实跑「点击 → 取消 → 再点击 → 确认」三条路径，0 异常，设备数归零 |
 | 单臂路由子接口 | 真实 DeepSeek + 本地规则双路径输出一致，两个子接口均带 `arp broadcast enable`；AppTest 端到端 0 异常 |
-| 故障诊断（VLAN 是否配置成功） | 真实 DeepSeek 正例判为「配置成功」、反例判为「配置失败」，均附逐条证据；离线 106 项通过 |
+| 故障诊断（VLAN 是否配置成功） | 真实 DeepSeek 正例判为「配置成功」、反例判为「配置失败」，均附逐条证据；离线 127 项通过 |
+| 故障诊断（AC 名称与基本配置信息查询） | 真实 DeepSeek 结论「信息查询（非故障判断）」、风险「未评估」，正确给出 sysname/型号/VRP/基本配置；AppTest 渲染 0 异常 |
 
 ---
 
-## 21. 改动文件清单
+## 22. 改动文件清单
 
 ### 代码文件（13 个）
 
@@ -1067,7 +1121,7 @@ quit
 | `src/ai/llm_client.py` | 多 Provider 架构、参数解析重写、**无 Key 降级模式与 `LLMUnavailableError`** |
 | `src/ai/intent_parser.py` | JSON 提取容错（四种形态）、**AI 不可用时异常上抛** |
 | `src/ai/rule_parser.py` | 新增协议/WLAN 专用查询与 BGP/RIP/IS-IS/WLAN 配置规则 |
-| `src/ai/fault_diagnosis.py` | **AI 不可用时异常上抛**，其余异常结构化返回；**分层证据采集 `build_collect_commands()`、VLAN/路由协议/WLAN 回显解析器、`summarize_evidence()` 确定性事实、证据缺口标注、结果字段归一化** |
+| `src/ai/fault_diagnosis.py` | **AI 不可用时异常上抛**，其余异常结构化返回；**分层证据采集 `build_collect_commands()`、VLAN/路由协议/WLAN 回显解析器、`summarize_evidence()` 确定性事实、证据缺口标注、结果字段归一化**、**问题类型判定 `classify_question()`、信息查询结论兜底、`sysname`/版本/AC 名称解析** |
 | `src/ai/command_gen.py` | 修复 `{task}` KeyError、补齐模板、命令注释预览、**AI 异常放行**、**dot1q 子接口模板与 `_ensure_dot1q_arp()` 全局兜底**、**BGP/RIP/IS-IS 与 WLAN SSID/VAP/安全模板/AP 组/AP 绑定模板** |
 | `src/connection/device_manager.py` | 端口扫描、设备识别、自动命名、名称解析、会话恢复、回显清理、配置读取、**批量移除 `remove_all_devices()`**、**协议/WLAN 长回显自动翻页** |
 | `src/executor/config_executor.py` | 设备名解析、未匹配任务记录 |
@@ -1075,7 +1129,7 @@ quit
 | `src/topology/collector.py` | 新增 LLDP 收敛等待 `wait_lldp_convergence()` 与邻居行数统计 |
 | `src/topology/visualizer.py` | 中文字体、节点标签 |
 | `src/utils/db.py` | 元信息字段、旧库自动迁移、**清空设备表 `delete_all_devices()`** |
-| `src/main.py` | 侧边栏扫描 UI、设备卡片、**移除所有设备（二次确认）**、解析双视图、执行结果渲染、配置读取 UI、拓扑页刷新/清空/收敛等待、**故障诊断按故障域采集路由协议/WLAN 证据 + 结论/证据/缺口/复核命令渲染 + 证据原文展开** |
+| `src/main.py` | 侧边栏扫描 UI、设备卡片、**移除所有设备（二次确认）**、解析双视图、执行结果渲染、配置读取 UI、拓扑页刷新/清空/收敛等待、**故障诊断按故障域采集路由协议/WLAN 证据 + 信息查询问题类型口径 + 结论/证据/缺口/复核命令渲染 + 证据原文展开** |
 
 ### 提示词文件（4 个）
 
@@ -1083,7 +1137,7 @@ quit
 | --- | --- |
 | `config/prompts/intent_parser.txt` | 新增解析规则、`config_subinterface` 规范与示例 8、**BGP/RIP/IS-IS 与 WLAN SSID/VAP/安全模板/AP 组/AP 绑定**意图规范与示例 |
 | `config/prompts/command_gen.txt` | 占位符与代码调用对齐、dot1q 子接口命令顺序与 ARP 必需规则、**BGP/RIP/IS-IS 与 WLAN AC6000 VRP 视图/命令顺序**规则 |
-| `config/prompts/fault_diagnosis.txt` | **重写**：证据优先级、禁止「没看到 = 没有」、分层取证、管理口不作判据、尊重用户前提、**路由协议与 WLAN 分层规则**、结论/证据/证据缺口/复核命令输出规范 |
+| `config/prompts/fault_diagnosis.txt` | **重写**：证据优先级、禁止「没看到 = 没有」、分层取证、管理口不作判据、尊重用户前提、**路由协议与 WLAN 分层规则**、结论/证据/证据缺口/复核命令输出规范、**信息查询口径 `{question_guidance}` 与示例** |
 
 ### 测试文件（14 个，其中 11 个新增）
 
@@ -1098,7 +1152,7 @@ quit
 | `tests/test_app_startup.py` | 新增 |
 | `tests/test_device_manager.py` | 现有文件，断言同步当前实现 |
 | `tests/test_deepseek.py` | 真实接口测试脚本 |
-| `tests/test_fault_diagnosis.py` | 新增（106 项，故障诊断证据链） |
+| `tests/test_fault_diagnosis.py` | 新增（127 项，故障诊断证据链 + 问题类型口径 + AC 信息查询） |
 | `tests/test_protocol_wlan_commands.py` | 新增（59 项，路由协议/WLAN 配置与查询） |
 
 ### 环境与文档
