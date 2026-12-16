@@ -12,7 +12,7 @@ netpilot-ai/
 │  └─ prompts/              # 大模型提示词模板
 │     ├─ intent_parser.txt      # 自然语言 → 结构化任务
 │     ├─ command_gen.txt        # 任务 → VRP 命令
-│     └─ fault_diagnosis.txt    # 故障诊断
+│     └─ fault_diagnosis.txt    # 网络分析与故障排错
 │
 ├─ src/                     # 核心源码
 │  ├─ main.py               # Streamlit Web 应用入口（侧边栏 + 4 个标签页）
@@ -22,7 +22,7 @@ netpilot-ai/
 │  │  ├─ intent_parser.py   # 自然语言 → 任务列表（含多格式容错解析）
 │  │  ├─ command_gen.py     # 任务 → VRP 命令 + 带注释的命令预览
 │  │  ├─ rule_parser.py     # 本地规则解析（不依赖 AI 的兜底解析器）
-│  │  └─ fault_diagnosis.py # 故障诊断与修复建议
+│  │  └─ fault_diagnosis.py # 网络分析与故障排错
 │  │
 │  ├─ connection/           # 设备连接与会话管理
 │  │  ├─ device_manager.py  # 设备信息、端口扫描、身份识别、名称解析、

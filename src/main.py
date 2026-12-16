@@ -199,7 +199,7 @@ if not _ai_available:
     st.warning(
         "⚠️ **AI 功能当前不可用**（未检测到有效的大模型 API Key）。\n\n"
         "你仍然可以使用：**设备扫描/连接、手动命令下发、批量命令执行、设备配置读取、拓扑自动发现** 等功能。\n\n"
-        "如需启用自然语言解析与故障诊断，请：\n"
+        "如需启用自然语言解析、网络分析与故障排错，请：\n"
         "1. 复制项目根目录的 `.env.example` 为 `.env`；\n"
         "2. 在 `.env` 中填写 `DEEPSEEK_API_KEY=sk-你的密钥`；\n"
         "3. 保存后重启应用。\n\n"
@@ -468,7 +468,7 @@ with st.sidebar:
                         st.rerun()
 
 # 主标签页 
-tab1, tab2, tab3, tab4 = st.tabs(["💬 指令解析与执行", "🗺️ 拓扑自动发现", "⚙️ 手动配置下发", "🔍 故障分析排错"]) 
+tab1, tab2, tab3, tab4 = st.tabs(["💬 指令解析与执行", "🗺️ 拓扑自动发现", "⚙️ 手动配置下发", "🔍 分析以及故障排错"])
 
 with tab1: 
     st.header("💬 自然语言指令解析") 
@@ -951,27 +951,35 @@ with tab3:
             st.code(st.session_state["last_config_dump"]["content"])
 
 with tab4: 
-    st.header("🔍 网络故障分析排错") 
-    st.info("AI 专家将协助您分析连通性问题并给出修复建议；也支持「AC的名字以及基本配置分析一下」这类信息查询。")
-    fault_desc = st.text_area("⚠️ 故障现象描述 (例如: 'R1 无法 ping 通 R2，但是 R1 接口状态是 UP')", height=100) 
+    st.header("🔍 网络分析以及故障排错")
+    st.info(
+        "AI 专家将协助您分析设备配置与运行状态、排查故障并给出修复建议。\n\n"
+        "支持三类问法：**信息查询**（如「AC 的名字以及基本配置分析一下」）、"
+        "**配置是否成功**（如「S1 的 VLAN 配置是否成功」）、"
+        "**故障排查**（如「R1 无法 ping 通 R2，接口状态均为 UP」）。"
+    )
+    fault_desc = st.text_area(
+        "📝 分析需求或故障现象描述 (例如: 'R1 无法 ping 通 R2，但是 R1 接口状态是 UP' / 'AC 的名字以及基本配置分析一下')",
+        height=100,
+    )
     
-    if st.button("🩺 开始 AI 诊断", type="primary"): 
+    if st.button("🩺 开始 AI 分析", type="primary"):
         if not _ai_available:
             st.error(
-                "AI 功能不可用，无法进行故障诊断。请先配置 `.env`（见页面上方提示）。"
+                "AI 功能不可用，无法进行分析与故障排错。请先配置 `.env`（见页面上方提示）。"
             )
         elif fault_desc: 
             all_devs = list(device_manager.devices.keys())
             if not all_devs:
-                st.warning("请先添加设备以供 AI 采集诊断数据")
+                st.warning("请先添加设备以供 AI 采集分析数据")
             else:
                 # 按故障域挑选采集命令：VLAN 看二层、路由协议看邻居/进程/错误、
                 # WLAN 看 AC/AP/模板/终端四层，避免把“没看到”误判成“未配置”。
                 collect_cmds = build_collect_commands(fault_desc)
                 with st.spinner(
-                    f"正在采集诊断上下文（{len(collect_cmds)} 条命令 × {len(all_devs)} 台设备）..."
+                    f"正在采集分析上下文（{len(collect_cmds)} 条命令 × {len(all_devs)} 台设备）..."
                 ): 
-                    # 并发采集所有设备的关键诊断信息
+                    # 并发采集所有设备的关键分析信息
                     batch_results = device_manager.execute_batch(
                         device_names=all_devs,
                         commands=collect_cmds,
@@ -990,21 +998,21 @@ with tab4:
                     }
 
                     try:
-                        with st.spinner("AI 专家正在分析根因并生成修复方案..."): 
+                        with st.spinner("AI 专家正在分析并生成排错建议..."):
                             diag_result = diagnosis.diagnose(
                                 fault_desc, device_outputs, collect_commands=collect_cmds
                             ) 
                             st.session_state['diag_result'] = diag_result 
                     except LLMUnavailableError as e:
-                        st.error(f"AI 诊断失败：{e}")
+                        st.error(f"AI 分析失败：{e}")
                     except Exception as e:
-                        st.error(f"诊断过程出错：{e}")
+                        st.error(f"分析过程出错：{e}")
         else:
-            st.warning("请先描述故障现象")
+            st.warning("请先输入分析需求或故障现象描述")
 
     if 'diag_result' in st.session_state:
         res = st.session_state['diag_result']
-        st.subheader("🔬 诊断分析报告")
+        st.subheader("🔬 分析与排错报告")
 
         # 结论（按问题类型着色：信息查询 / 未发现异常 用 info，避免误显示为告警）
         conclusion = (res.get('conclusion') or '').strip()

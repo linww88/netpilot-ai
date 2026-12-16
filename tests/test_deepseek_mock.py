@@ -99,7 +99,7 @@ def main():
     check("未知动作走 LLM 生成命令", bool(cmds2), str(cmds2))
 
     print("\n=== 5. FaultDiagnosis 链路（Mock）===")
-    diag = FaultDiagnosis(make_mock_llm({"故障诊断专家": MOCK_DIAG}))
+    diag = FaultDiagnosis(make_mock_llm({"网络分析与故障排错专家": MOCK_DIAG}))
     res = diag.diagnose("R1 无法 ping 通 R2", {"R1": {"routing": "", "interfaces": ""}})
     check("诊断为结构化 JSON", isinstance(res, dict) and "analysis" in res, f"risk={res.get('risk_level')}")
     check("含修复建议命令", bool(res.get("auto_fix_commands")), str(res.get("auto_fix_commands")))
