@@ -199,7 +199,7 @@ if not _ai_available:
     st.warning(
         "⚠️ **AI 功能当前不可用**（未检测到有效的大模型 API Key）。\n\n"
         "你仍然可以使用：**设备扫描/连接、手动命令下发、批量命令执行、设备配置读取、拓扑自动发现** 等功能。\n\n"
-        "如需启用自然语言解析、网络分析与故障排错，请：\n"
+        "如需启用自然语言解析、网络分析与故障诊断，请：\n"
         "1. 复制项目根目录的 `.env.example` 为 `.env`；\n"
         "2. 在 `.env` 中填写 `DEEPSEEK_API_KEY=sk-你的密钥`；\n"
         "3. 保存后重启应用。\n\n"
@@ -468,7 +468,7 @@ with st.sidebar:
                         st.rerun()
 
 # 主标签页 
-tab1, tab2, tab3, tab4 = st.tabs(["💬 指令解析与执行", "🗺️ 拓扑自动发现", "⚙️ 手动配置下发", "🔍 分析以及故障排错"])
+tab1, tab2, tab3, tab4 = st.tabs(["💬 指令解析与执行", "🗺️ 拓扑自动发现", "⚙️ 手动配置下发", "🔍 分析与故障诊断"])
 
 with tab1: 
     st.header("💬 自然语言指令解析") 
@@ -951,7 +951,7 @@ with tab3:
             st.code(st.session_state["last_config_dump"]["content"])
 
 with tab4: 
-    st.header("🔍 网络分析以及故障排错")
+    st.header("🔍 网络分析与故障诊断")
     st.info(
         "AI 专家将协助您分析设备配置与运行状态、排查故障并给出修复建议。\n\n"
         "支持三类问法：**信息查询**（如「AC 的名字以及基本配置分析一下」）、"
@@ -966,7 +966,7 @@ with tab4:
     if st.button("🩺 开始 AI 分析", type="primary"):
         if not _ai_available:
             st.error(
-                "AI 功能不可用，无法进行分析与故障排错。请先配置 `.env`（见页面上方提示）。"
+                "AI 功能不可用，无法进行分析与故障诊断。请先配置 `.env`（见页面上方提示）。"
             )
         elif fault_desc: 
             all_devs = list(device_manager.devices.keys())
@@ -998,7 +998,7 @@ with tab4:
                     }
 
                     try:
-                        with st.spinner("AI 专家正在分析并生成排错建议..."):
+                        with st.spinner("AI 专家正在分析并生成诊断建议..."):
                             diag_result = diagnosis.diagnose(
                                 fault_desc, device_outputs, collect_commands=collect_cmds
                             ) 
@@ -1012,7 +1012,7 @@ with tab4:
 
     if 'diag_result' in st.session_state:
         res = st.session_state['diag_result']
-        st.subheader("🔬 分析与排错报告")
+        st.subheader("🔬 分析与诊断报告")
 
         # 结论（按问题类型着色：信息查询 / 未发现异常 用 info，避免误显示为告警）
         conclusion = (res.get('conclusion') or '').strip()
