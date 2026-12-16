@@ -16,14 +16,14 @@ def load_prompt(name: str) -> str:
 def _default_prompt(name: str) -> str: 
     """默认提示词（用于测试）""" 
     prompts = { 
-        "intent_parser.txt": """你是一个网络配置助手。请将用户指令解析为JSON任务列表。 
+        "intent_parser.txt": """你是一个华为 VRP 网络配置专家。请将用户指令解析为JSON任务列表。
 拓扑上下文：{topology_context} 
 用户指令：{user_input} 
 输出JSON：""", 
-        "command_gen.txt": """你是一个华为设备配置专家。根据任务生成配置命令。 
+        "command_gen.txt": """你是一个华为 VRP（eNSP）设备配置专家。根据任务生成配置命令。
 任务：{task} 
 输出命令列表，每行一条：""", 
-        "fault_diagnosis.txt": """你是一个网络故障专家。分析以下故障并提供建议。 
+        "fault_diagnosis.txt": """你是一名严谨的华为 VRP 网络分析与故障诊断专家。分析以下故障并提供建议。
 故障描述：{fault_description} 
 设备输出：{device_outputs} 
 输出JSON格式分析结果。""" 

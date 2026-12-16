@@ -236,7 +236,7 @@ python tests/test_device_scan.py        # 端口扫描与设备命名（29 项�
 python tests/test_command_comments.py   # 命令注释生成（21 项）
 python tests/test_device_manager.py     # 连接/会话/配置下发/移除全部设备（17 项）
 python tests/test_topology.py           # 拓扑构建（10 项）
-python tests/test_deepseek_mock.py      # LLM 链路 mock（14 项）
+python tests/test_deepseek_mock.py      # LLM 链路 mock + 提示词关键字对齐（24 项）
 python tests/test_deepseek.py           # LLM 契约与命令解析（14 项，默认走 mock，不消耗额度）
 python tests/test_fault_diagnosis.py    # 故障诊断证据链（127 项）
 python tests/test_vrp_commands.py       # VRP 命令（51 项）

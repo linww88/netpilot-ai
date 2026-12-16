@@ -1074,7 +1074,32 @@ quit
 
 ---
 
-## 21. 文档更新
+## 21. 测试：核对并修正 Mock 关键字
+
+在统一提示词角色名称（「网络分析与故障诊断专家」）时，逐一核对 `tests/test_deepseek_mock.py`
+中按 prompt 关键字匹配的假 LLM：
+
+- `IntentParser`：关键字「网络配置专家」与 `intent_parser.txt` 首行一致（命中）；
+- `CommandGenerator`：原关键字「VRP设备配置专家」**不匹配**真实模板
+  「华为 VRP（eNSP）设备配置专家」（中间有 `（eNSP）`），且测试用 `config_vlan` 作为
+  「未知动作」其实已内置模板、根本没走 LLM，属于假阳性；
+- `FaultDiagnosis`：关键字「网络分析与故障诊断专家」与模板一致（命中）。
+
+修复：
+
+- `make_mock_llm()` 记录 `hits` / `misses`，三处链路均断言 mock 真正命中；
+- 命令生成改用真正未内置的动作 `custom_demo` 验证 LLM 路径，并断言返回 `MOCK_CMDS`
+  解析出的完整命令序列；新增「内置模板不走 LLM」断言；
+- 诊断链路断言 mock 命中且 `risk_level == "Medium"`（证明读到了 MOCK_DIAG 而非空兜底）；
+- 新增第 6 节「Mock 关键字与提示词模板对齐」：校验三个关键字同时存在于真实模板与
+  `_default_prompt()` 兜底模板，防止提示词改名后 mock 静默失配；
+- `src/utils/prompt_loader.py` 兜底模板角色与真实提示词统一。
+
+验证：`tests/test_deepseek_mock.py` 24/24 通过；`pytest tests/` 90 passed；其余脚本套件全绿。
+
+---
+
+## 22. 文档更新
 
 | 文件 | 更新内容 |
 | --- | --- |
@@ -1088,7 +1113,7 @@ quit
 
 ---
 
-## 22. 测试与验证汇总
+## 23. 测试与验证汇总
 
 ### 离线测试套件（不依赖真实设备与网络）
 
@@ -1096,7 +1121,7 @@ quit
 | --- | --- | --- |
 | `tests/test_device_scan.py` | 29 | 端口扫描、范围纠正、非设备端口识别、主机名与型号解析、批量命名、选择性添加、去重、重命名与会话迁移、DB 元信息、旧库迁移 |
 | `tests/test_command_comments.py` | 21 | 六类命令生成、掩码转换、quit 深度注释、查询命令、输出结构 |
-| `tests/test_deepseek_mock.py` | 14 | LLM 调用链路 Mock |
+| `tests/test_deepseek_mock.py` | 24 | LLM 调用链路 Mock：关键字命中校验、模板/LLM 路径区分、提示词角色对齐自检 |
 | `tests/test_device_manager.py` | 17 | 配置下发兜底、查询兜底、LLDP 三态、退出配置模式、会话恢复、**移除所有设备** |
 | `tests/test_topology.py` | 10 | hostname 归一化、无伪节点、链路正确、幂等、表头过滤 |
 | `tests/test_topology_refresh.py` | 28 | 拓扑清空与重建不残留、部分采集移除旧设备、采集失败清空图、历史加载后重建无残留、LLDP 收敛等待、行数统计 |
@@ -1106,7 +1131,7 @@ quit
 | `tests/test_rule_parser.py` | 44 | 本地规则解析（无 AI 兜底）：设备抽取、接口/VLAN/IP/OSPF/路由、**单臂路由子接口**识别 |
 | `tests/test_fault_diagnosis.py` | 127 | **故障诊断证据链**：采集命令按问题类型选取、`display vlan`/`display port vlan`/接口/配置块解析、事实生成、证据缺口标注、提示词契约、端到端 Mock、旧结构兼容、非 JSON 降级 |
 | `tests/test_protocol_wlan_commands.py` | 59 | BGP/RIP/IS-IS/WLAN 命令模板、协议/WLAN 专用查询、AP 绑定目标、提示词语法契约 |
-| **合计** | **427** | **全部通过**（pytest 收集到 90 个测试函数，其余为脚本风格断言） |
+| **合计** | **437** | **全部通过**（pytest 收集到 90 个测试函数，其余为脚本风格断言） |
 
 ### 真实环境验证
 
@@ -1128,7 +1153,7 @@ quit
 
 ---
 
-## 23. 改动文件清单
+## 24. 改动文件清单
 
 ### 代码文件（13 个）
 

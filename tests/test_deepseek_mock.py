@@ -40,18 +40,22 @@ MOCK_DIAG = json.dumps({
 
 
 def make_mock_llm(payload_by_prompt):
-    """构造一个假 LLMClient，按 prompt 关键字返回预设内容"""
+    """构造一个假 LLMClient，按 prompt 关键字返回预设内容，并记录命中/未命中"""
     class MockLLM(LLMClient):
         def __init__(self):
             self.config = {}
             self.llm = "mock"
             self.calls = 0
+            self.hits = []
+            self.misses = 0
 
         def invoke(self, prompt, **kwargs):
             self.calls += 1
             for kw, payload in payload_by_prompt.items():
                 if kw in prompt:
+                    self.hits.append(kw)
                     return payload
+            self.misses += 1
             return "mock-response"
 
     return MockLLM()
@@ -83,26 +87,53 @@ def main():
     check("默认模型常量为 deepseek-chat", DEFAULT_MODEL == "deepseek-chat", DEFAULT_MODEL)
 
     print("\n=== 3. IntentParser 链路（Mock）===")
-    parser = IntentParser(make_mock_llm({"网络配置专家": MOCK_INTENT}))
+    intent_llm = make_mock_llm({"网络配置专家": MOCK_INTENT})
+    parser = IntentParser(intent_llm)
     tasks = parser.parse("在R1的G0/0/1配置IP 10.0.0.1/24")
     check("解析出 1 个任务", len(tasks) == 1, str(tasks))
     check("任务 action 正确", tasks and tasks[0].get("action") == "config_interface",
           tasks[0].get("action") if tasks else "")
+    check("意图解析 mock 命中提示词", intent_llm.calls == 1 and intent_llm.misses == 0,
+          f"calls={intent_llm.calls} hits={intent_llm.hits} misses={intent_llm.misses}")
 
     print("\n=== 4. CommandGenerator 链路 ===")
-    cg = CommandGenerator(make_mock_llm({"VRP设备配置专家": MOCK_CMDS}))
+    cg_llm = make_mock_llm({"VRP（eNSP）设备配置专家": MOCK_CMDS})
+    cg = CommandGenerator(cg_llm)
     # 已内置模板：config_ospf 无需 LLM
     cmds = cg.generate({"action": "config_ospf", "parameters": {"process": 1, "area": 0, "network": "10.0.0.0"}})
     check("内置模板生成 OSPF 命令", "ospf 1" in " ".join(cmds), str(cmds))
-    # 未知动作 -> 走 LLM（Mock）
-    cmds2 = cg.generate({"action": "config_vlan", "device": "R1", "parameters": {"vlan_id": 10}})
-    check("未知动作走 LLM 生成命令", bool(cmds2), str(cmds2))
+    check("内置模板不走 LLM", cg_llm.calls == 0, f"calls={cg_llm.calls}")
+    # 未内置模板的动作 -> 走 LLM（Mock）；config_vlan 已有模板，这里用真正未知的动作
+    cmds2 = cg.generate({"action": "custom_demo", "device": "R1", "parameters": {"vlan_id": 10}})
+    check("未知动作走 LLM 生成命令",
+          cmds2 == ["system-view", "vlan 10", "name test", "quit"], str(cmds2))
+    check("命令生成 mock 命中提示词",
+          cg_llm.calls == 1 and cg_llm.misses == 0,
+          f"calls={cg_llm.calls} hits={cg_llm.hits} misses={cg_llm.misses}")
 
     print("\n=== 5. FaultDiagnosis 链路（Mock）===")
-    diag = FaultDiagnosis(make_mock_llm({"网络分析与故障诊断专家": MOCK_DIAG}))
+    diag_llm = make_mock_llm({"网络分析与故障诊断专家": MOCK_DIAG})
+    diag = FaultDiagnosis(diag_llm)
     res = diag.diagnose("R1 无法 ping 通 R2", {"R1": {"routing": "", "interfaces": ""}})
     check("诊断为结构化 JSON", isinstance(res, dict) and "analysis" in res, f"risk={res.get('risk_level')}")
     check("含修复建议命令", bool(res.get("auto_fix_commands")), str(res.get("auto_fix_commands")))
+    check("诊断 mock 命中提示词",
+          diag_llm.calls == 1 and diag_llm.misses == 0 and res.get("risk_level") == "Medium",
+          f"calls={diag_llm.calls} hits={diag_llm.hits} misses={diag_llm.misses} risk={res.get('risk_level')}")
+
+    print("\n=== 6. Mock 关键字与提示词模板对齐 ===")
+    from src.utils.prompt_loader import load_prompt, _default_prompt
+    for tpl_name, kw in (
+        ("intent_parser.txt", "网络配置专家"),
+        ("command_gen.txt", "VRP（eNSP）设备配置专家"),
+        ("fault_diagnosis.txt", "网络分析与故障诊断专家"),
+    ):
+        tpl = load_prompt(tpl_name)
+        check(f"{tpl_name} 含 mock 关键字「{kw}」", kw in tpl,
+              tpl.splitlines()[0][:60] if tpl else "模板为空")
+        default_tpl = _default_prompt(tpl_name)
+        check(f"{tpl_name} 兜底模板含 mock 关键字", kw in default_tpl,
+              default_tpl.splitlines()[0][:60] if default_tpl else "兜底模板为空")
 
     print("\n" + "=" * 50)
     passed = sum(1 for _, ok, _ in results if ok)
